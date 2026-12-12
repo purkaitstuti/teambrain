@@ -1,0 +1,1 @@
+"""TeamBrain backend application."""

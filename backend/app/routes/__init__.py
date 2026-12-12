@@ -1,0 +1,1 @@
+"""TeamBrain application routes."""
