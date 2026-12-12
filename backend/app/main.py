@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.routes.geniffy import router as geniffy_router
+
 app = FastAPI(
     title="TeamBrain API",
     description="Shared memory for AI coding agents",
@@ -15,6 +17,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(geniffy_router)
+
+
 @app.get("/")
 def home():
     return {
@@ -23,13 +28,7 @@ def home():
         "message": "Welcome to TeamBrain API"
     }
 
+
 @app.get("/health")
 def health():
     return {"status": "healthy"}
-
-@app.get("/api/memories")
-def get_memories():
-    return {
-        "memories": [],
-        "message": "Geniffy integration pending"
-    }

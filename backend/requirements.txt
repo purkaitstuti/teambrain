@@ -3,3 +3,5 @@ uvicorn[standard]
 python-dotenv
 httpx
 pydantic
+
+geniffy==0.7.0
