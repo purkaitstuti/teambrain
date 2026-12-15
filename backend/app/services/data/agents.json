@@ -1,0 +1,11 @@
+{
+  "test-agent": {
+    "agent_id": "test-agent",
+    "name": "Test Agent",
+    "type": "ai",
+    "description": "A test agent for TeamBrain",
+    "active": true,
+    "created_at": 1797177542.9081495,
+    "updated_at": 1797177542.9081495
+  }
+}

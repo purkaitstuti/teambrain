@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.routes.geniffy import router as geniffy_router
+from app.routes.agents import router as agents_router
 
 app = FastAPI(
     title="TeamBrain API",
@@ -18,6 +19,7 @@ app.add_middleware(
 )
 
 app.include_router(geniffy_router)
+app.include_router(agents_router)
 
 
 @app.get("/")

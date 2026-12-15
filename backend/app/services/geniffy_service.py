@@ -14,8 +14,8 @@ client = Geniffy()
 memory = client.space("teambrain_project")
 
 
-def save_memory(text: str, title: str | None = None):
-    source = memory.memories.add(text, title=title)
+def save_memory(text: str, title: str | None = None, agent_labels: dict[str, str] | None = None):
+    source = memory.memories.add(text, title=title, labels=agent_labels)
     memory.sources.wait(source.id)
     return {
         "source_id": source.id,
@@ -23,9 +23,30 @@ def save_memory(text: str, title: str | None = None):
     }
 
 
-def get_context(question: str, limit: int = 12):
-    return memory.context(question, limit=limit)
+def get_context(question: str, limit: int = 12, agent_labels: dict[str, str] | None = None):
+    return memory.context(question, limit=limit, labels=agent_labels)
 
 
-def search_memories(query: str, limit: int = 5):
-    return memory.search(query, limit=limit)
+def search_memories(query: str, limit: int = 5, agent_labels: dict[str, str] | None = None):
+    return memory.search(query, limit=limit, labels=agent_labels)
+
+
+def list_memories(kind: str | None = None, limit: int = 50, cursor: int = 0, agent_labels: dict[str, str] | None = None):
+    """List memories with pagination. Returns a MemoryPage object."""
+    return memory.memories.list(kind=kind, limit=limit, cursor=cursor, labels=agent_labels)
+
+
+def get_memory(memory_id: int):
+    """Get a single memory by ID with its history."""
+    return memory.memories.get(memory_id)
+
+
+def correct_memory(memory_id: int, text: str):
+    """Correct a memory: marks the old one as wrong and adds a new corrected version."""
+    return memory.memories.correct(memory_id, text)
+
+
+def delete_memory(memory_id: int):
+    """Permanently delete a memory."""
+    memory.memories.delete(memory_id)
+    return {"status": "deleted", "memory_id": memory_id}
