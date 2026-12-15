@@ -1,16 +1,47 @@
 const BASE_URL = "";
 
+export class ApiError extends Error {
+  constructor(message, { kind, status } = {}) {
+    super(message);
+    this.name = "ApiError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
 async function request(path, options = {}) {
   const url = `${BASE_URL}${path}`;
   const headers = {
     "Content-Type": "application/json",
     ...options.headers,
   };
+  const { timeoutMs, ...fetchOptions } = options;
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  let response;
+  try {
+    let signal = fetchOptions.signal;
+    let timeoutId;
+    if (timeoutMs) {
+      const controller = new AbortController();
+      signal = controller.signal;
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    }
+    try {
+      response = await fetch(url, {
+        ...fetchOptions,
+        signal,
+        headers,
+      });
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  } catch (err) {
+    const isTimeout = err?.name === "AbortError";
+    throw new ApiError(
+      isTimeout ? "Request timed out" : `Network request failed: ${err.message}`,
+      { kind: "network" }
+    );
+  }
 
   let data;
   const contentType = response.headers.get("content-type");
@@ -29,15 +60,25 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    const message = data?.detail || data?.message || data || response.statusText;
-    throw new Error(message || `Request failed with status ${response.status}`);
+    let message;
+    if (data && typeof data === "object") {
+      message = data?.detail || data?.message;
+    }
+    if (!message) {
+      message = `Request failed with status ${response.status}`;
+    }
+    const isProxyStyleError = !data || typeof data !== "object";
+    throw new ApiError(message, {
+      kind: isProxyStyleError ? "network" : "http",
+      status: response.status,
+    });
   }
 
   return data;
 }
 
 export async function checkHealth() {
-  return request("/health");
+  return request("/health", { timeoutMs: 8000 });
 }
 
 export async function createMemory(text, title = null, agentId = null) {
@@ -47,12 +88,13 @@ export async function createMemory(text, title = null, agentId = null) {
   });
 }
 
-export async function listMemories(kind = null, limit = 50, cursor = 0, agentId = null) {
+export async function listMemories(kind = null, limit = 50, cursor = 0, agentId = null, syncStatus = null) {
   const params = new URLSearchParams();
   if (kind) params.set("kind", kind);
   params.set("limit", String(limit));
   params.set("cursor", String(cursor));
   if (agentId) params.set("agent_id", agentId);
+  if (syncStatus) params.set("sync_status", syncStatus);
   return request(`/api/memories/?${params.toString()}`);
 }
 
@@ -60,10 +102,16 @@ export async function getMemory(memoryId) {
   return request(`/api/memories/${memoryId}`);
 }
 
-export async function correctMemory(memoryId, text) {
+export async function correctMemory(memoryId, text, agentId = null) {
   return request(`/api/memories/${memoryId}`, {
     method: "PATCH",
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, agent_id: agentId }),
+  });
+}
+
+export async function retryMemorySync(memoryId) {
+  return request(`/api/memories/${memoryId}/retry-sync`, {
+    method: "POST",
   });
 }
 
@@ -121,3 +169,4 @@ export async function deactivateAgent(agentId) {
 export async function getAgentLabels(agentId) {
   return request(`/api/agents/${agentId}/labels`);
 }
+

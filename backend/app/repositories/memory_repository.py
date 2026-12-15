@@ -1,0 +1,82 @@
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.models.memory import Memory
+from app.models.memory_history import MemoryHistory
+
+
+def create(db: Session, memory: Memory) -> Memory:
+    db.add(memory)
+    db.commit()
+    db.refresh(memory)
+    return memory
+
+
+def save(db: Session, memory: Memory) -> Memory:
+    db.add(memory)
+    db.commit()
+    db.refresh(memory)
+    return memory
+
+
+def get_by_id(db: Session, memory_id: int, include_deleted: bool = False) -> Memory | None:
+    memory = db.get(Memory, memory_id)
+    if memory is None:
+        return None
+    if memory.deleted_at is not None and not include_deleted:
+        return None
+    return memory
+
+
+def get_by_geniffy_id(db: Session, geniffy_id: int) -> Memory | None:
+    return db.scalar(
+        select(Memory).where(Memory.geniffy_id == geniffy_id, Memory.deleted_at.is_(None))
+    )
+
+
+def get_by_geniffy_source_id(db: Session, source_id: str) -> Memory | None:
+    return db.scalar(
+        select(Memory).where(
+            Memory.geniffy_source_id == source_id, Memory.deleted_at.is_(None)
+        )
+    )
+
+
+def list_memories(
+    db: Session,
+    kind: str | None = None,
+    agent_id: str | None = None,
+    sync_status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[Memory], int]:
+    query = select(Memory).where(Memory.deleted_at.is_(None))
+    count_query = select(func.count()).select_from(Memory).where(Memory.deleted_at.is_(None))
+    if kind and kind != "all":
+        query = query.where(Memory.kind == kind)
+        count_query = count_query.where(Memory.kind == kind)
+    if agent_id:
+        query = query.where(Memory.agent_id == agent_id)
+        count_query = count_query.where(Memory.agent_id == agent_id)
+    if sync_status:
+        query = query.where(Memory.sync_status == sync_status)
+        count_query = count_query.where(Memory.sync_status == sync_status)
+    total = db.scalar(count_query) or 0
+    query = query.order_by(Memory.created_at.desc(), Memory.id.desc()).offset(offset).limit(limit)
+    return list(db.scalars(query).all()), int(total)
+
+
+def add_history(db: Session, history: MemoryHistory) -> MemoryHistory:
+    db.add(history)
+    db.commit()
+    db.refresh(history)
+    return history
+
+
+def list_history(db: Session, memory_id: int) -> list[MemoryHistory]:
+    query = (
+        select(MemoryHistory)
+        .where(MemoryHistory.memory_id == memory_id)
+        .order_by(MemoryHistory.created_at, MemoryHistory.id)
+    )
+    return list(db.scalars(query).all())

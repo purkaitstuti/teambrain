@@ -1,63 +1,36 @@
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field
-import os
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
 
-from app.services.geniffy_service import (
-    save_memory,
-    get_context,
-    search_memories,
-    list_memories,
-    get_memory,
-    correct_memory,
-    delete_memory,
-)
-from app.services.agent_service import get_agent_labels
+from app.db.database import get_db
+from app.schemas import MemoryCorrect, MemoryCreate
+from app.services import memory_service
+from app.services.memory_service import GeniffySyncError, MemoryNotFoundError
 
 router = APIRouter(prefix="/api/memories", tags=["Memories"])
 
 
-class MemoryCreate(BaseModel):
-    text: str = Field(min_length=1, max_length=2000000)
-    title: str | None = None
-    agent_id: str | None = None
-
-
-class MemoryCorrect(BaseModel):
-    text: str = Field(min_length=1, max_length=2000000)
-
-
-def safe_error(error):
-    message = str(error)
-    key = os.getenv("GENIFFY_API_KEY", "")
-    if key:
-        message = message.replace(key, "[REDACTED]")
-    return f"{type(error).__name__}: {message}"
-
-
-def _get_agent_labels(agent_id: str | None) -> dict[str, str] | None:
-    if not agent_id:
-        return None
-    return get_agent_labels(agent_id)
-
-
 @router.post("/")
-def create_memory(data: MemoryCreate):
+def create_memory(data: MemoryCreate, db: Session = Depends(get_db)):
     try:
-        agent_labels = _get_agent_labels(data.agent_id)
-        source = save_memory(data.text, data.title, agent_labels)
-        return {
-            "status": "saved",
-            "source_id": source.get("source_id") if isinstance(source, dict) else getattr(source, "id", None),
-            "message": "Memory successfully sent to Geniffy.",
-            "agent_id": data.agent_id,
-        }
-    except Exception as error:
-        print("GENIFFY SAVE ERROR:", safe_error(error))
-        raise HTTPException(
-            status_code=502,
-            detail="Could not save memory to Geniffy. Check backend terminal."
-        )
+        memory = memory_service.create_memory(db, data.text, data.title, data.agent_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    synced = memory["sync_status"] == "synced"
+    return {
+        "status": "saved" if synced else "sync_failed",
+        "id": memory["id"],
+        "db_id": memory["db_id"],
+        "source_id": memory["geniffy_source_id"],
+        "sync_status": memory["sync_status"],
+        "sync_error": memory["sync_error"],
+        "message": (
+            "Memory successfully sent to Geniffy."
+            if synced
+            else "Memory stored locally; Geniffy synchronization failed and can be retried."
+        ),
+        "agent_id": data.agent_id,
+        "memory": memory,
+    }
 
 
 @router.get("/search")
@@ -65,28 +38,28 @@ def search(
     query: str = Query(min_length=1, max_length=2000),
     limit: int = Query(default=5, ge=1, le=50),
     agent_id: str | None = Query(default=None, description="Filter by agent ID"),
+    db: Session = Depends(get_db),
 ):
     try:
-        agent_labels = _get_agent_labels(agent_id) if agent_id else None
-        results = search_memories(query, limit, agent_labels)
-        return {"results": jsonable_encoder(results), "agent_id": agent_id}
+        results = memory_service.search_memories(db, query, limit, agent_id)
+        return {"results": results, "agent_id": agent_id}
     except Exception as error:
-        print("GENIFFY SEARCH ERROR:", safe_error(error))
-        raise HTTPException(status_code=502, detail="Geniffy search failed.")
+        print("GENIFFY SEARCH ERROR:", type(error).__name__)
+        raise HTTPException(status_code=502, detail="Geniffy search failed.") from error
 
 
 @router.get("/context")
 def context(
     question: str = Query(min_length=1, max_length=2000),
     agent_id: str | None = Query(default=None, description="Requesting agent ID"),
+    db: Session = Depends(get_db),
 ):
     try:
-        agent_labels = _get_agent_labels(agent_id) if agent_id else None
-        result = get_context(question, agent_labels=agent_labels)
+        result = memory_service.get_context(db, question, agent_id)
         return {"context": result, "agent_id": agent_id}
     except Exception as error:
-        print("GENIFFY CONTEXT ERROR:", safe_error(error))
-        raise HTTPException(status_code=502, detail="Geniffy context retrieval failed.")
+        print("GENIFFY CONTEXT ERROR:", type(error).__name__)
+        raise HTTPException(status_code=502, detail="Geniffy context retrieval failed.") from error
 
 
 @router.get("/")
@@ -95,30 +68,57 @@ def list_all(
     limit: int = Query(default=50, ge=1, le=100),
     cursor: int = Query(default=0, ge=0),
     agent_id: str | None = Query(default=None, description="Filter by agent ID"),
+    sync_status: str | None = Query(
+        default=None, pattern="^(pending|synced|failed)$", description="Filter by sync status"
+    ),
+    db: Session = Depends(get_db),
 ):
-    try:
-        agent_labels = _get_agent_labels(agent_id) if agent_id else None
-        page = list_memories(kind=kind, limit=limit, cursor=cursor, agent_labels=agent_labels)
-        return {
-            "memories": jsonable_encoder(page.memories),
-            "counts": page.counts,
-            "total": page.total,
-            "next_cursor": page.next,
-            "agent_id": agent_id,
-        }
-    except Exception as error:
-        print("GENIFFY LIST ERROR:", safe_error(error))
-        raise HTTPException(status_code=502, detail="Geniffy list failed.")
+    return memory_service.list_memories(
+        db, kind=kind, limit=limit, cursor=cursor, agent_id=agent_id, sync_status=sync_status
+    )
 
 
 @router.get("/{memory_id}")
-def get_one(memory_id: int):
+def get_one(memory_id: int, db: Session = Depends(get_db)):
     try:
-        detail = get_memory(memory_id)
-        return jsonable_encoder(detail)
-    except Exception as error:
-        error_str = str(error)
-        if "not found" in error_str.lower() or "404" in error_str:
-            raise HTTPException(status_code=404, detail="Memory not found.")
-        print("GENIFFY GET ERROR:", safe_error(error))
-        raise HTTPException(status_code=502, detail="Geniffy get failed.")
+        return memory_service.get_memory_detail(db, memory_id)
+    except MemoryNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Memory not found.") from error
+    except GeniffySyncError as error:
+        raise HTTPException(status_code=502, detail="Geniffy get failed.") from error
+
+
+@router.patch("/{memory_id}")
+def correct(memory_id: int, data: MemoryCorrect, db: Session = Depends(get_db)):
+    try:
+        return memory_service.correct_memory(db, memory_id, data.text, data.agent_id)
+    except MemoryNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Memory not found.") from error
+    except GeniffySyncError as error:
+        raise HTTPException(status_code=502, detail="Geniffy correction failed.") from error
+
+
+@router.delete("/{memory_id}")
+def delete(memory_id: int, db: Session = Depends(get_db)):
+    try:
+        return memory_service.delete_memory(db, memory_id)
+    except MemoryNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Memory not found.") from error
+    except GeniffySyncError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+
+@router.post("/{memory_id}/retry-sync")
+def retry_sync(memory_id: int, db: Session = Depends(get_db)):
+    try:
+        memory = memory_service.retry_sync(db, memory_id)
+        return {
+            "status": "saved" if memory["sync_status"] == "synced" else "sync_failed",
+            "memory": memory,
+            "sync_status": memory["sync_status"],
+            "sync_error": memory["sync_error"],
+        }
+    except MemoryNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Memory not found.") from error
+    except GeniffySyncError as error:
+        raise HTTPException(status_code=502, detail="Geniffy synchronization failed.") from error

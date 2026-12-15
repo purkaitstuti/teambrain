@@ -3,5 +3,7 @@ uvicorn[standard]
 python-dotenv
 httpx
 pydantic
-
 geniffy==0.7.0
+SQLAlchemy>=2.0
+alembic
+psycopg[binary]

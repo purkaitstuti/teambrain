@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Brain, Database, GitBranch, History,
   Search, Plus, Activity, Bot, Loader2,
@@ -15,6 +15,8 @@ import {
   createMemory,
   searchMemories,
   getContext,
+  listMemories,
+  retryMemorySync,
   getMemory,
   correctMemory,
   deleteMemory,
@@ -49,15 +51,17 @@ function formatTimestamp(ts) {
   }
 }
 
-function MemoryCard({ memory, onClick }) {
-  const title = memory.title || memory.name || "Untitled Memory";
+function MemoryCard({ memory, onClick, onRetry }) {
+  const title = memory.title || memory.name || memory.about || "Untitled Memory";
   const content = memory.text || memory.content || memory.description || "";
-  const sourceId = memory.source_id || memory.id || memory.sourceId;
+  const sourceId = memory.db_id ?? memory.source_id ?? memory.id ?? memory.sourceId;
   const status = memory.status || memory.state;
   const createdAt = formatTimestamp(memory.created_at || memory.createdAt || memory.timestamp);
   const metadata = memory.metadata;
-  const agentId = memory.labels?.agent_id || metadata?.agent_id;
-  const agentName = memory.labels?.agent_name || metadata?.agent_name;
+  const agentId = memory.labels?.agent_id || memory.agent_id || metadata?.agent_id;
+  const agentName = memory.labels?.agent_name || memory.agent_name || metadata?.agent_name;
+  const syncStatus = memory.sync_status;
+  const dbId = memory.db_id ?? memory.id;
 
   return (
     <article
@@ -81,10 +85,23 @@ function MemoryCard({ memory, onClick }) {
               <Clock size={12} /> {createdAt}
             </span>
           )}
-          {status && (
+          {status && syncStatus !== status && (
             <span className="meta-item status-badge">
               {status}
             </span>
+          )}
+          {syncStatus && (
+            <span className={`meta-item sync-badge sync-${syncStatus}`}>
+              {syncStatus === "synced" ? "Synced" : syncStatus === "failed" ? "Sync failed" : "Pending sync"}
+            </span>
+          )}
+          {syncStatus === "failed" && dbId && onRetry && (
+            <button
+              className="secondary retry-sync-btn"
+              onClick={(e) => { e.stopPropagation(); onRetry(memory); }}
+            >
+              <RefreshCw size={12} /> Retry sync
+            </button>
           )}
           {(agentId || agentName) && (
             <span className="meta-item agent-badge">
@@ -104,7 +121,7 @@ function MemoryCard({ memory, onClick }) {
   );
 }
 
-function MemoryDetailModal({ memory, onClose }) {
+function MemoryDetailModal({ memory, onClose, onChanged }) {
   if (!memory) return null;
 
   const [isEditing, setIsEditing] = useState(false);
@@ -122,10 +139,10 @@ function MemoryDetailModal({ memory, onClose }) {
   const status = memory.status || memory.state;
   const createdAt = formatTimestamp(memory.created_at || memory.createdAt || memory.timestamp);
   const metadata = memory.metadata;
-  const memoryId = memory.id;
-  const agentId = memory.labels?.agent_id || metadata?.agent_id;
-  const agentName = memory.labels?.agent_name || metadata?.agent_name;
-  const agentType = memory.labels?.agent_type || metadata?.agent_type;
+  const memoryId = memory.db_id ?? memory.id;
+  const agentId = memory.labels?.agent_id || memory.agent_id || metadata?.agent_id;
+  const agentName = memory.labels?.agent_name || memory.agent_name || metadata?.agent_name;
+  const agentType = memory.labels?.agent_type || memory.agent_type || metadata?.agent_type;
 
   const handleCopy = async () => {
     try {
@@ -152,11 +169,17 @@ function MemoryDetailModal({ memory, onClose }) {
     setIsSaving(true);
     setError(null);
     try {
-      await correctMemory(memoryId, editText.trim());
-      setSuccess(true);
+      const updated = await correctMemory(memoryId, editText.trim());
       setIsEditing(false);
+      if (updated.sync_status === "failed") {
+        setError("Saved locally; Geniffy sync failed. It can be retried from the memory list.");
+        setSuccess(false);
+      } else {
+        setSuccess(true);
+      }
       const fresh = await getMemory(memoryId);
-      Object.assign(memory, fresh.memory);
+      Object.assign(memory, fresh);
+      if (onChanged) onChanged();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -182,6 +205,7 @@ function MemoryDetailModal({ memory, onClose }) {
     setError(null);
     try {
       await deleteMemory(memoryId);
+      if (onChanged) onChanged();
       onClose();
     } catch (err) {
       setError(err.message);
@@ -357,6 +381,17 @@ function MemoryDetailModal({ memory, onClose }) {
                     <div className="metadata-item">
                       <dt>Status</dt>
                       <dd><span className="status-badge">{status}</span></dd>
+                    </div>
+                  )}
+                  {memory.sync_status && (
+                    <div className="metadata-item">
+                      <dt>Sync Status</dt>
+                      <dd>
+                        <span className={`meta-tag sync-badge sync-${memory.sync_status}`}>
+                          {memory.sync_status}
+                        </span>
+                        {memory.sync_error && <span className="sync-error-text">{memory.sync_error}</span>}
+                      </dd>
                     </div>
                   )}
                   {memory.kind && (
@@ -848,6 +883,7 @@ function App() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState(null);
+  const [syncNotice, setSyncNotice] = useState(null);
 
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState(null);
@@ -871,12 +907,45 @@ function App() {
   const [showAgentModal, setShowAgentModal] = useState(false);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
 
+  const [activeNav, setActiveNav] = useState("overview");
+  const [failedMemories, setFailedMemories] = useState([]);
+
   const searchTimeoutRef = useRef(null);
   const abortControllerRef = useRef(null);
 
+  const connectionStatusRef = useRef("checking");
+
   useEffect(() => {
-    checkConnection();
-    loadAgents();
+    let cancelled = false;
+
+    const pollConnection = async () => {
+      try {
+        await checkHealth();
+        if (cancelled) return;
+        const wasConnected = connectionStatusRef.current === "connected";
+        connectionStatusRef.current = "connected";
+        setConnectionStatus("connected");
+        if (!wasConnected) {
+          loadAgents();
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const nextStatus = err?.kind === "http" ? "error" : "disconnected";
+        connectionStatusRef.current = nextStatus;
+        setConnectionStatus(nextStatus);
+      } finally {
+        if (!cancelled) {
+          setHealthChecked(true);
+        }
+      }
+    };
+
+    pollConnection();
+    const intervalId = setInterval(pollConnection, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
   }, []);
 
   const loadAgents = async () => {
@@ -890,16 +959,26 @@ function App() {
     }
   };
 
-  const checkConnection = useCallback(async () => {
-    setConnectionStatus("checking");
+  const handleNav = (view) => {
+    setActiveNav(view);
+    if (view === "failed-fixes") loadFailedFixes();
+    document.querySelector(".main")?.scrollTo({ top: 0 });
+  };
+
+  const loadFailedFixes = async () => {
     try {
-      await checkHealth();
-      setConnectionStatus("connected");
+      const data = await listMemories(null, 20, 0, null, "failed");
+      setFailedMemories(data.memories || []);
     } catch {
-      setConnectionStatus("disconnected");
+      setFailedMemories([]);
     }
-    setHealthChecked(true);
-  }, []);
+  };
+
+  useEffect(() => {
+    if (connectionStatus === "connected") {
+      loadFailedFixes();
+    }
+  }, [connectionStatus]);
 
   useEffect(() => {
     if (searchTimeoutRef.current) {
@@ -924,8 +1003,17 @@ function App() {
 
     const performSearch = async () => {
       if (!debouncedQuery.trim()) {
-        setMemories([]);
-        setSearchError(null);
+        try {
+          const data = await listMemories(null, 50, 0);
+          if (!controller.signal.aborted) {
+            setMemories(data.memories || []);
+            setSearchError(null);
+          }
+        } catch {
+          if (!controller.signal.aborted) {
+            setMemories([]);
+          }
+        }
         return;
       }
       setIsSearching(true);
@@ -962,19 +1050,56 @@ function App() {
     setCreateSuccess(false);
 
     try {
-      await createMemory(formText.trim(), formTitle.trim() || null);
+      const created = await createMemory(formText.trim(), formTitle.trim() || null);
       setCreateSuccess(true);
       setFormTitle("");
       setFormText("");
       setShowModal(false);
+      if (created.sync_status === "failed") {
+        setSyncNotice("Memory saved locally; Geniffy sync failed. Use Retry sync on the memory to try again.");
+      }
       if (debouncedQuery.trim()) {
         const data = await searchMemories(debouncedQuery, 20);
         setMemories(data.results || []);
+      } else {
+        const data = await listMemories(null, 50, 0);
+        setMemories(data.memories || []);
       }
     } catch (err) {
       setCreateError(err.message);
     } finally {
       setIsCreating(false);
+    }
+  };
+
+  const refreshMemories = async () => {
+    try {
+      if (debouncedQuery.trim()) {
+        const data = await searchMemories(debouncedQuery, 20);
+        setMemories(data.results || []);
+      } else {
+        const data = await listMemories(null, 50, 0);
+        setMemories(data.memories || []);
+      }
+    } catch {
+      // Connection status indicator already reflects backend availability.
+    }
+  };
+
+  const handleRetrySync = async (memory) => {
+    const targetId = memory.db_id ?? memory.id;
+    if (!targetId) return;
+    try {
+      const result = await retryMemorySync(targetId);
+      if (result.sync_status === "failed") {
+        setSyncNotice("Geniffy sync failed again. The memory remains saved locally.");
+      } else {
+        setSyncNotice(null);
+      }
+      await refreshMemories();
+      loadFailedFixes();
+    } catch (err) {
+      setSyncNotice(`Retry sync failed: ${err.message}`);
     }
   };
 
@@ -1048,6 +1173,13 @@ function App() {
             Backend unreachable
           </span>
         );
+      case "error":
+        return (
+          <span className="connection disconnected">
+            <AlertCircle size={14} />
+            Backend error
+          </span>
+        );
       default:
         return (
           <span className="connection checking">
@@ -1056,6 +1188,14 @@ function App() {
           </span>
         );
     }
+  };
+
+  const pageLabels = {
+    "overview": "OVERVIEW",
+    "shared-memory": "SHARED MEMORY",
+    "failed-fixes": "FAILED FIXES",
+    "agent-activity": "AGENT ACTIVITY",
+    "agents": "AGENTS",
   };
 
   return (
@@ -1067,11 +1207,11 @@ function App() {
         </div>
 
         <p className="label">WORKSPACE</p>
-        <div className="nav active"><Activity /> Overview</div>
-        <div className="nav"><Database /> Shared Memory</div>
-        <div className="nav"><History /> Failed Fixes</div>
-        <div className="nav"><GitBranch /> Agent Activity</div>
-        <div className="nav"><Users /> Agents</div>
+        <button type="button" className={`nav ${activeNav === "overview" ? "active" : ""}`} onClick={() => handleNav("overview")}><Activity /> Overview</button>
+        <button type="button" className={`nav ${activeNav === "shared-memory" ? "active" : ""}`} onClick={() => handleNav("shared-memory")}><Database /> Shared Memory</button>
+        <button type="button" className={`nav ${activeNav === "failed-fixes" ? "active" : ""}`} onClick={() => handleNav("failed-fixes")}><History /> Failed Fixes</button>
+        <button type="button" className={`nav ${activeNav === "agent-activity" ? "active" : ""}`} onClick={() => handleNav("agent-activity")}><GitBranch /> Agent Activity</button>
+        <button type="button" className={`nav ${activeNav === "agents" ? "active" : ""}`} onClick={() => handleNav("agents")}><Users /> Agents</button>
 
         <div className="sidebar-bottom">
           {getConnectionIndicator()}
@@ -1082,7 +1222,7 @@ function App() {
       <main className="main">
         <header>
           <div>
-            <p className="muted">WORKSPACE / OVERVIEW</p>
+            <p className="muted">WORKSPACE / {pageLabels[activeNav]}</p>
             <h1>Project Intelligence</h1>
             <p className="subtitle">
               One project. Multiple agents. One collective memory.
@@ -1098,7 +1238,9 @@ function App() {
           </div>
         </header>
 
-        <section className="hero">
+        {activeNav === "overview" && (
+          <>
+        <section className="hero" id="overview">
           <div>
             <span className="badge">AI COLLABORATION PLATFORM</span>
             <h2>Never lose your<br />project context again.</h2>
@@ -1124,16 +1266,20 @@ function App() {
           <div className="stat">
             <History />
             <p>Failed Fixes</p>
-            <h2>0</h2>
+            <h2>{failedMemories.length}</h2>
           </div>
           <div className="stat">
             <Activity />
             <p>Memory Status</p>
-            <h2>{connectionStatus === "connected" ? "Live" : "Offline"}</h2>
+            <h2>{connectionStatus === "connected" ? "Live" : connectionStatus === "error" ? "Error" : "Offline"}</h2>
           </div>
         </section>
+          </>
+        )}
 
-        <section className="memory-section">
+        {activeNav === "shared-memory" && (
+          <>
+        <section className="memory-section" id="shared-memory">
           <div className="section-heading">
             <div>
               <h2>Shared Project Memory</h2>
@@ -1152,6 +1298,16 @@ function App() {
             </div>
           </div>
 
+          {syncNotice && (
+            <div className="error-banner">
+              <AlertCircle size={16} />
+              <span>{syncNotice}</span>
+              <button onClick={() => setSyncNotice(null)} aria-label="Dismiss sync notice">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           {searchError && (
             <div className="error-banner">
               <AlertCircle size={16} />
@@ -1163,13 +1319,13 @@ function App() {
           )}
 
           <div className="memory-list">
-            {connectionStatus === "disconnected" && !debouncedQuery.trim() && (
+            {(connectionStatus === "disconnected" || connectionStatus === "error") && !debouncedQuery.trim() && (
               <div className="empty-state disconnected-state">
                 <WifiOff size={32} />
                 <p>Backend unavailable. Connect to search memories.</p>
               </div>
             )}
-            {memories.length === 0 && !isSearching && !searchError && connectionStatus !== "disconnected" && (
+            {memories.length === 0 && !isSearching && !searchError && connectionStatus !== "disconnected" && connectionStatus !== "error" && (
               <p className="empty-state">
                 {debouncedQuery.trim()
                   ? "No matching memories found."
@@ -1184,9 +1340,10 @@ function App() {
             )}
             {memories.map((memory, index) => (
               <MemoryCard
-                key={memory.source_id || memory.id || index}
+                key={memory.db_id ?? memory.source_id ?? memory.id ?? index}
                 memory={memory}
                 onClick={handleMemoryClick}
+                onRetry={handleRetrySync}
               />
             ))}
           </div>
@@ -1252,8 +1409,53 @@ function App() {
             </div>
           )}
         </section>
+          </>
+        )}
 
-        <section className="agents-section">
+        {activeNav === "failed-fixes" && (
+          <>
+        <section className="failed-fixes-section" id="failed-fixes">
+          <div className="section-heading">
+            <div>
+              <h2>Failed Fixes</h2>
+              <p>Memories whose Geniffy sync failed. They are saved locally — retry sync to push them again.</p>
+            </div>
+            <button className="secondary" onClick={loadFailedFixes} disabled={connectionStatus !== "connected"}>
+              <RefreshCw size={16} /> Refresh
+            </button>
+          </div>
+
+          {(connectionStatus === "disconnected" || connectionStatus === "error") && (
+            <div className="empty-state disconnected-state">
+              <WifiOff size={32} />
+              <p>Backend unavailable. Failed fixes cannot be loaded.</p>
+            </div>
+          )}
+
+          {connectionStatus === "connected" && failedMemories.length === 0 && (
+            <div className="empty-state">
+              <CheckCircle size={32} />
+              <p>No failed fixes. Every memory is synced.</p>
+            </div>
+          )}
+
+          <div className="memory-list">
+            {failedMemories.map((memory, index) => (
+              <MemoryCard
+                key={memory.db_id ?? memory.source_id ?? memory.id ?? index}
+                memory={memory}
+                onClick={handleMemoryClick}
+                onRetry={handleRetrySync}
+              />
+            ))}
+          </div>
+        </section>
+          </>
+        )}
+
+        {activeNav === "agents" && (
+          <>
+        <section className="agents-section" id="agents">
           <div className="section-heading">
             <div>
               <h2>Registered Agents</h2>
@@ -1288,6 +1490,69 @@ function App() {
             ))}
           </div>
         </section>
+          </>
+        )}
+
+        {activeNav === "agent-activity" && (
+          <>
+        <section className="agent-activity-section" id="agent-activity">
+          <div className="section-heading">
+            <div>
+              <h2>Agent Activity</h2>
+              <p>Most recent memory contributions from registered agents.</p>
+            </div>
+            <button className="secondary" onClick={refreshMemories} disabled={connectionStatus !== "connected"}>
+              <RefreshCw size={16} /> Refresh
+            </button>
+          </div>
+
+          {memories.length === 0 && connectionStatus === "connected" && (
+            <div className="empty-state">
+              <Activity size={32} />
+              <p>No agent activity yet. Memories added by agents will appear here.</p>
+            </div>
+          )}
+
+          {(connectionStatus === "disconnected" || connectionStatus === "error") && (
+            <div className="empty-state disconnected-state">
+              <WifiOff size={32} />
+              <p>Backend unavailable. Agent activity cannot be loaded.</p>
+            </div>
+          )}
+
+          <div className="activity-list">
+            {memories.slice(0, 10).map((memory, index) => {
+              const title = memory.title || memory.name || "Untitled Memory";
+              const agentId = memory.labels?.agent_id || memory.agent_id || memory.metadata?.agent_id;
+              const agentName = memory.labels?.agent_name || memory.agent_name || memory.metadata?.agent_name;
+              const createdAt = formatTimestamp(memory.created_at || memory.createdAt || memory.timestamp);
+              return (
+                <article
+                  key={memory.db_id ?? memory.source_id ?? memory.id ?? index}
+                  className="activity-item"
+                  onClick={() => handleMemoryClick(memory)}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`View memory: ${title}`}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleMemoryClick(memory); } }}
+                >
+                  <div className="activity-icon"><Bot size={16} /></div>
+                  <div className="activity-main">
+                    <p className="activity-title">{truncate(title, 80)}</p>
+                    <p className="muted activity-meta">
+                      {(agentName || agentId) ? `${agentName || agentId}` : "Unattributed"}
+                      {createdAt ? ` · ${createdAt}` : ""}
+                      {memory.sync_status === "failed" ? " · Sync failed" : memory.sync_status === "pending" ? " · Pending sync" : ""}
+                    </p>
+                  </div>
+                  <ChevronRight size={16} className="card-chevron" aria-hidden="true" />
+                </article>
+              );
+            })}
+          </div>
+        </section>
+          </>
+        )}
 
         {showModal && (
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
@@ -1372,7 +1637,7 @@ function App() {
         )}
 
         {selectedMemory && (
-          <MemoryDetailModal memory={selectedMemory} onClose={handleCloseDetail} />
+          <MemoryDetailModal memory={selectedMemory} onClose={handleCloseDetail} onChanged={refreshMemories} />
         )}
 
         {selectedAgent && (
