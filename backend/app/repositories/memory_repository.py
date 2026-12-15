@@ -47,6 +47,7 @@ def list_memories(
     kind: str | None = None,
     agent_id: str | None = None,
     sync_status: str | None = None,
+    workspace_id: int | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[Memory], int]:
@@ -61,6 +62,9 @@ def list_memories(
     if sync_status:
         query = query.where(Memory.sync_status == sync_status)
         count_query = count_query.where(Memory.sync_status == sync_status)
+    if workspace_id is not None:
+        query = query.where(Memory.workspace_id == workspace_id)
+        count_query = count_query.where(Memory.workspace_id == workspace_id)
     total = db.scalar(count_query) or 0
     query = query.order_by(Memory.created_at.desc(), Memory.id.desc()).offset(offset).limit(limit)
     return list(db.scalars(query).all()), int(total)

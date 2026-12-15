@@ -19,7 +19,15 @@ for human developers and AI coding agents.
 - FastAPI
 - Geniffy
 - MCP
-- GitHub
+- Python agent SDK (`sdk/`)
+
+## Agent integration
+
+External AI agents connect over HTTP or the stdlib-only Python SDK in
+`sdk/teambrain_client.py`, authenticating with per-agent API keys issued
+by an administrator (SHA-256 hashes stored; plaintext shown once). See
+[docs/agent-integration.md](docs/agent-integration.md)
+and the runnable two-agent example in `examples/two_agent_workflow.py`.
 
 ## Development
 

@@ -3,16 +3,53 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.schemas import MemoryCorrect, MemoryCreate
-from app.services import memory_service
+from app.security import Principal, effective_agent_id, get_principal, require_human, require_memory_author
+from app.services import memory_service, workspace_service
 from app.services.memory_service import GeniffySyncError, MemoryNotFoundError
 
 router = APIRouter(prefix="/api/memories", tags=["Memories"])
 
 
+def _check_memory_author(principal: Principal, db: Session, memory_id: int) -> None:
+    """Delete/retry-sync gate: original authoring agent or administrator.
+
+    Unknown memories fall through so the service produces its normal 404.
+    """
+    if principal.can_administer:
+        return
+    record = memory_service.resolve_memory(db, memory_id, include_deleted=True)
+    if record is None:
+        return
+    require_memory_author(principal, record.agent_id)
+
+
 @router.post("/")
-def create_memory(data: MemoryCreate, db: Session = Depends(get_db)):
+def create_memory(
+    data: MemoryCreate,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    # Resolve workspace if provided
+    workspace_id = None
+    if getattr(data, "workspace_id", None) is not None:
+        workspace_id = data.workspace_id
+        # Verify access
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.create")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.create")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Insufficient workspace permissions.")
+
+    agent_id = effective_agent_id(principal, data.agent_id)
+    human_user_id = principal.human.user_id if principal.is_human else None
     try:
-        memory = memory_service.create_memory(db, data.text, data.title, data.agent_id)
+        memory = memory_service.create_memory(
+            db, data.text, data.title, agent_id, human_user_id=human_user_id, workspace_id=workspace_id
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     synced = memory["sync_status"] == "synced"
@@ -28,7 +65,9 @@ def create_memory(data: MemoryCreate, db: Session = Depends(get_db)):
             if synced
             else "Memory stored locally; Geniffy synchronization failed and can be retried."
         ),
-        "agent_id": data.agent_id,
+        "agent_id": agent_id,
+        "human_user_id": human_user_id,
+        "workspace_id": workspace_id,
         "memory": memory,
     }
 
@@ -37,12 +76,29 @@ def create_memory(data: MemoryCreate, db: Session = Depends(get_db)):
 def search(
     query: str = Query(min_length=1, max_length=2000),
     limit: int = Query(default=5, ge=1, le=50),
-    agent_id: str | None = Query(default=None, description="Filter by agent ID"),
+    agent_id: str | None = Query(default=None, description="Requesting agent ID (must be registered; does not filter shared memory)"),
+    workspace_id: int | None = Query(default=None, description="Filter by workspace ID"),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ):
+    requesting_agent_id = effective_agent_id(principal, agent_id)
+    # Verify workspace access if provided
+    if workspace_id is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+
     try:
-        results = memory_service.search_memories(db, query, limit, agent_id)
-        return {"results": results, "agent_id": agent_id}
+        results = memory_service.search_memories(db, query, limit, requesting_agent_id, workspace_id)
+        return {"results": results, "agent_id": requesting_agent_id, "workspace_id": workspace_id}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         print("GENIFFY SEARCH ERROR:", type(error).__name__)
         raise HTTPException(status_code=502, detail="Geniffy search failed.") from error
@@ -51,12 +107,29 @@ def search(
 @router.get("/context")
 def context(
     question: str = Query(min_length=1, max_length=2000),
-    agent_id: str | None = Query(default=None, description="Requesting agent ID"),
+    agent_id: str | None = Query(default=None, description="Requesting agent ID (must be registered if given; context spans all agents' shared memory)"),
+    workspace_id: int | None = Query(default=None, description="Filter by workspace ID"),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ):
+    requesting_agent_id = effective_agent_id(principal, agent_id)
+    # Verify workspace access if provided
+    if workspace_id is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+
     try:
-        result = memory_service.get_context(db, question, agent_id)
-        return {"context": result, "agent_id": agent_id}
+        result = memory_service.get_context(db, question, requesting_agent_id, workspace_id=workspace_id)
+        return {"context": result, "agent_id": requesting_agent_id, "workspace_id": workspace_id}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         print("GENIFFY CONTEXT ERROR:", type(error).__name__)
         raise HTTPException(status_code=502, detail="Geniffy context retrieval failed.") from error
@@ -71,27 +144,83 @@ def list_all(
     sync_status: str | None = Query(
         default=None, pattern="^(pending|synced|failed)$", description="Filter by sync status"
     ),
+    workspace_id: int | None = Query(default=None, description="Filter by workspace ID"),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ):
+    # Verify workspace access if provided
+    if workspace_id is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+
     return memory_service.list_memories(
-        db, kind=kind, limit=limit, cursor=cursor, agent_id=agent_id, sync_status=sync_status
+        db, kind=kind, limit=limit, cursor=cursor, agent_id=agent_id, sync_status=sync_status, workspace_id=workspace_id
     )
 
 
 @router.get("/{memory_id}")
-def get_one(memory_id: int, db: Session = Depends(get_db)):
+def get_one(
+    memory_id: int,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
     try:
-        return memory_service.get_memory_detail(db, memory_id)
+        memory = memory_service.get_memory_detail(db, memory_id)
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="Memory not found.") from error
     except GeniffySyncError as error:
         raise HTTPException(status_code=502, detail="Geniffy get failed.") from error
 
+    # Check workspace access if memory belongs to a workspace
+    if memory.get("workspace_id") is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], human_user_id=principal.human.user_id, permission="knowledge.read")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], agent_id=principal.agent_id, permission="knowledge.read")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+
+    return memory
+
 
 @router.patch("/{memory_id}")
-def correct(memory_id: int, data: MemoryCorrect, db: Session = Depends(get_db)):
+def correct(
+    memory_id: int,
+    data: MemoryCorrect,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    # Check workspace access first
+    memory = memory_service.get_memory_detail(db, memory_id)
+    if memory.get("workspace_id") is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], human_user_id=principal.human.user_id, permission="knowledge.update_own")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], agent_id=principal.agent_id, permission="knowledge.update_own")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace or insufficient permissions.")
+
+    # Authenticated actor: agent credentials are authoritative (a
+    # mismatched body agent_id is rejected); administrators may record
+    # the actor named in the body, validated by the service.
+    actor_agent_id = effective_agent_id(principal, data.agent_id)
     try:
-        return memory_service.correct_memory(db, memory_id, data.text, data.agent_id)
+        return memory_service.correct_memory(db, memory_id, data.text, actor_agent_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="Memory not found.") from error
     except GeniffySyncError as error:
@@ -99,7 +228,24 @@ def correct(memory_id: int, data: MemoryCorrect, db: Session = Depends(get_db)):
 
 
 @router.delete("/{memory_id}")
-def delete(memory_id: int, db: Session = Depends(get_db)):
+def delete(
+    memory_id: int,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    memory = memory_service.get_memory_detail(db, memory_id)
+    if memory.get("workspace_id") is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], human_user_id=principal.human.user_id, permission="knowledge.delete_own")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], agent_id=principal.agent_id, permission="knowledge.delete_own")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace or insufficient permissions.")
+
+    _check_memory_author(principal, db, memory_id)
     try:
         return memory_service.delete_memory(db, memory_id)
     except MemoryNotFoundError as error:
@@ -109,7 +255,24 @@ def delete(memory_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{memory_id}/retry-sync")
-def retry_sync(memory_id: int, db: Session = Depends(get_db)):
+def retry_sync(
+    memory_id: int,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    memory = memory_service.get_memory_detail(db, memory_id)
+    if memory.get("workspace_id") is not None:
+        try:
+            if principal.is_human:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], human_user_id=principal.human.user_id, permission="knowledge.update_own")
+            elif principal.is_agent:
+                workspace_service.require_workspace_access(db, memory["workspace_id"], agent_id=principal.agent_id, permission="knowledge.update_own")
+            else:
+                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace or insufficient permissions.")
+
+    _check_memory_author(principal, db, memory_id)
     try:
         memory = memory_service.retry_sync(db, memory_id)
         return {

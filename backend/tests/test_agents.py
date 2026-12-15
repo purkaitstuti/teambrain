@@ -67,6 +67,7 @@ def test_agent_persistence_across_restarts(db_setup, client, make_agent):
     assert app.dependency_overrides
 
     restarted_client = TestClient(app)
+    restarted_client.headers.update(client.headers)
     response = restarted_client.get("/api/agents/persisted-agent")
     assert response.status_code == 200
     assert response.json()["name"] == "Persisted Agent"

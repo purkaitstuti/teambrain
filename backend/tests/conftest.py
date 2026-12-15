@@ -12,7 +12,14 @@ from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 from app.db.database import get_db
 from app.main import app
+from app.models.admin_session import AdminSession
+from app.security import hash_admin_password, hash_token, reset_login_rate_limit
 from app.services import geniffy_service
+
+TEST_ADMIN_USERNAME = "test-admin"
+TEST_ADMIN_PASSWORD = "test-admin-password"
+TEST_ADMIN_TOKEN = "test-admin-session-token"
+TEST_ADMIN_PASSWORD_HASH = hash_admin_password(TEST_ADMIN_PASSWORD, iterations=1000)
 
 
 class FakeGeniffy:
@@ -58,7 +65,16 @@ class FakeGeniffy:
 
 
 @pytest.fixture()
-def db_setup(tmp_path):
+def db_setup(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from app.models.agent import utcnow
+
+    monkeypatch.setenv("TEAMBRAIN_ADMIN_USERNAME", TEST_ADMIN_USERNAME)
+    monkeypatch.setenv("TEAMBRAIN_ADMIN_PASSWORD_HASH", TEST_ADMIN_PASSWORD_HASH)
+    monkeypatch.delenv("TEAMBRAIN_ALLOW_UNAUTHENTICATED_DEV", raising=False)
+    monkeypatch.delenv("TEAMBRAIN_ADMIN_PASSWORD", raising=False)
+    reset_login_rate_limit()
     db_file = tmp_path / "test.db"
     url = f"sqlite:///{db_file}"
     engine = create_engine(url, future=True, connect_args={"check_same_thread": False})
@@ -71,6 +87,20 @@ def db_setup(tmp_path):
 
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    # Default test principal: a valid administrator session (hashed token).
+    session = factory()
+    try:
+        session.add(
+            AdminSession(
+                token_hash=hash_token(TEST_ADMIN_TOKEN),
+                username=TEST_ADMIN_USERNAME,
+                expires_at=utcnow() + timedelta(hours=12),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
 
     def override_get_db():
         session = factory()
@@ -87,7 +117,23 @@ def db_setup(tmp_path):
 
 @pytest.fixture()
 def client(db_setup):
+    return TestClient(app, headers={"Authorization": f"Bearer {TEST_ADMIN_TOKEN}"})
+
+
+@pytest.fixture()
+def raw_client(db_setup):
+    """Unauthenticated client (no default Authorization header)."""
     return TestClient(app)
+
+
+@pytest.fixture()
+def agent_client(db_setup):
+    """Factory: build a TestClient authenticated as an agent by API key."""
+
+    def _make(api_key):
+        return TestClient(app, headers={"Authorization": f"Bearer {api_key}"})
+
+    return _make
 
 
 @pytest.fixture()
@@ -111,5 +157,19 @@ def make_agent(client):
         )
         assert response.status_code == 200, response.text
         return response.json()["agent"]
+
+    return _make
+
+
+@pytest.fixture()
+def make_agent_with_key(client):
+    def _make(agent_id="agent-1", name="Agent One", type="ai"):
+        response = client.post(
+            "/api/agents/",
+            json={"agent_id": agent_id, "name": name, "type": type, "description": ""},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return body["agent"], body["api_key"]
 
     return _make

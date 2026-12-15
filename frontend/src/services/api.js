@@ -1,5 +1,46 @@
 const BASE_URL = "";
 
+// Administrator session token (issued by POST /api/admin/login). Kept in
+// sessionStorage only - never persisted beyond the browser session, and
+// agent API keys are never stored here (they are shown once, at issuance).
+const ADMIN_TOKEN_KEY = "teambrain_admin_token";
+// Human user session token (issued by POST /api/auth/login)
+const HUMAN_TOKEN_KEY = "teambrain_human_token";
+
+export function getAdminToken() {
+  try {
+    return sessionStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAdminToken(token) {
+  try {
+    if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+    else sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    // Storage unavailable (private mode etc.) - session simply won't persist.
+  }
+}
+
+export function getHumanToken() {
+  try {
+    return sessionStorage.getItem(HUMAN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setHumanToken(token) {
+  try {
+    if (token) sessionStorage.setItem(HUMAN_TOKEN_KEY, token);
+    else sessionStorage.removeItem(HUMAN_TOKEN_KEY);
+  } catch {
+    // Storage unavailable (private mode etc.) - session simply won't persist.
+  }
+}
+
 export class ApiError extends Error {
   constructor(message, { kind, status } = {}) {
     super(message);
@@ -11,8 +52,12 @@ export class ApiError extends Error {
 
 async function request(path, options = {}) {
   const url = `${BASE_URL}${path}`;
+  const adminToken = getAdminToken();
+  const humanToken = getHumanToken();
+  const token = humanToken || adminToken;
   const headers = {
     "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...options.headers,
   };
   const { timeoutMs, ...fetchOptions } = options;
@@ -80,6 +125,228 @@ async function request(path, options = {}) {
 export async function checkHealth() {
   return request("/health", { timeoutMs: 8000 });
 }
+
+// -- human authentication --------------------------------------------------
+
+export async function humanRegister(email, name, password) {
+  const data = await request("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email, name, password }),
+  });
+  if (data.access_token) setHumanToken(data.access_token);
+  return data;
+}
+
+export async function humanLogin(email, password) {
+  const data = await request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  if (data.access_token) setHumanToken(data.access_token);
+  return data;
+}
+
+export async function humanLogout() {
+  try {
+    return await request("/api/auth/logout", { method: "POST" });
+  } finally {
+    setHumanToken(null);
+  }
+}
+
+export async function humanMe() {
+  return request("/api/auth/me");
+}
+
+export async function humanDeactivate() {
+  return request("/api/auth/deactivate", { method: "POST" });
+}
+
+// -- workspace management --------------------------------------------------
+
+export async function createWorkspace(name, description = "") {
+  return request("/api/workspaces/", {
+    method: "POST",
+    body: JSON.stringify({ name, description }),
+  });
+}
+
+export async function listWorkspaces() {
+  const data = await request("/api/workspaces/");
+  return data.workspaces || [];
+}
+
+export async function getWorkspace(workspaceId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}`);
+}
+
+export async function updateWorkspace(workspaceId, updates) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(updates),
+  });
+}
+
+export async function listWorkspaceMembers(workspaceId) {
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`);
+  return data.members || [];
+}
+
+export async function addWorkspaceMember(workspaceId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateWorkspaceMember(workspaceId, memberId, role) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/members/${memberId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function removeWorkspaceMember(workspaceId, memberId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/members/${memberId}`, {
+    method: "DELETE",
+  });
+}
+
+// -- workspace tasks -------------------------------------------------------
+
+export async function createWorkspaceTask(workspaceId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listWorkspaceTasks(workspaceId, params = {}) {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) searchParams.set(k, String(v));
+  });
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks?${searchParams.toString()}`);
+  return data.tasks || [];
+}
+
+export async function getWorkspaceTask(workspaceId, taskId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}`);
+}
+
+export async function updateWorkspaceTask(workspaceId, taskId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function assignWorkspaceTask(workspaceId, taskId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/assign`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function unassignWorkspaceTask(workspaceId, taskId, params = {}) {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) searchParams.set(k, String(v));
+  });
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/assign?${searchParams.toString()}`, {
+    method: "DELETE",
+  });
+}
+
+export async function addTaskProgress(workspaceId, taskId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/progress`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listTaskProgress(workspaceId, taskId, limit = 50, offset = 0) {
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/progress?limit=${limit}&offset=${offset}`);
+  return data.progress || [];
+}
+
+export async function addTaskKnowledgeRef(workspaceId, taskId, memoryId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/knowledge`, {
+    method: "POST",
+    body: JSON.stringify({ memory_id: memoryId }),
+  });
+}
+
+export async function listTaskKnowledgeRefs(workspaceId, taskId) {
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/knowledge`);
+  return data.knowledge_refs || [];
+}
+
+export async function removeTaskKnowledgeRef(workspaceId, taskId, memoryId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${taskId}/knowledge/${memoryId}`, {
+    method: "DELETE",
+  });
+}
+
+// -- discussions -----------------------------------------------------------
+
+export async function postDiscussion(workspaceId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/discussions`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listDiscussions(workspaceId, params = {}) {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) searchParams.set(k, String(v));
+  });
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/discussions?${searchParams.toString()}`);
+  return data.messages || [];
+}
+
+export async function getDiscussion(workspaceId, messageId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/discussions/${messageId}`);
+}
+
+export async function updateDiscussion(workspaceId, messageId, content) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/discussions/${messageId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ content }),
+  });
+}
+
+export async function deleteDiscussion(workspaceId, messageId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/discussions/${messageId}`, {
+    method: "DELETE",
+  });
+}
+
+// -- notifications ---------------------------------------------------------
+
+export async function listNotifications(workspaceId, params = {}) {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) searchParams.set(k, String(v));
+  });
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/notifications?${searchParams.toString()}`);
+  return data.notifications || [];
+}
+
+export async function markNotificationsRead(workspaceId, notificationIds) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/notifications/read`, {
+    method: "POST",
+    body: JSON.stringify({ notification_ids: notificationIds }),
+  });
+}
+
+export async function listActivity(workspaceId, limit = 50, offset = 0) {
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/activity?limit=${limit}&offset=${offset}`);
+  return data.activity || [];
+}
+
+// -- memory API (existing) ------------------------------------------------
 
 export async function createMemory(text, title = null, agentId = null) {
   return request("/api/memories/", {
@@ -168,5 +435,84 @@ export async function deactivateAgent(agentId) {
 
 export async function getAgentLabels(agentId) {
   return request(`/api/agents/${agentId}/labels`);
+}
+
+// -- administrator authentication & agent credentials -----------------------
+
+export async function adminLogin(username, password) {
+  const data = await request("/api/admin/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+  if (data.access_token) setAdminToken(data.access_token);
+  return data;
+}
+
+export async function adminLogout() {
+  try {
+    return await request("/api/admin/logout", { method: "POST" });
+  } finally {
+    setAdminToken(null);
+  }
+}
+
+export async function getAdminMe() {
+  return request("/api/admin/me");
+}
+
+export async function rotateAgentApiKey(agentId) {
+  return request(`/api/agents/${agentId}/rotate-api-key`, { method: "POST" });
+}
+
+export async function revokeAgentApiKey(agentId) {
+  return request(`/api/agents/${agentId}/revoke-api-key`, { method: "POST" });
+}
+
+export async function listTasks(agentId = null, status = null, limit = 50) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (agentId) params.set("agent_id", agentId);
+  if (status) params.set("status", status);
+  return request(`/api/agent/tasks?${params.toString()}`);
+}
+
+export async function getTask(taskRef) {
+  return request(`/api/agent/tasks/${encodeURIComponent(taskRef)}`);
+}
+
+export async function getMemoryRelationships(memoryId) {
+  const data = await request(`/api/memories/${memoryId}/relationships`);
+  return data.relationships || [];
+}
+
+export async function getReviewQueue() {
+  return request("/api/admin/review-queue");
+}
+
+export async function reviewRelationship(relationshipId, decision, reason = null) {
+  return request(`/api/admin/relationships/${relationshipId}/review`, {
+    method: "POST",
+    body: JSON.stringify({ decision, reason }),
+  });
+}
+
+export async function reviewConsolidation(consolidationId, decision, reason = null) {
+  return request(`/api/admin/consolidations/${consolidationId}/review`, {
+    method: "POST",
+    body: JSON.stringify({ decision, reason }),
+  });
+}
+
+export async function listConsolidations(status = null, limit = 50) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (status) params.set("status", status);
+  const data = await request(`/api/agent/consolidations?${params.toString()}`);
+  return data.consolidations || [];
+}
+
+export async function createConsolidation(title, sourceMemoryIds) {
+  return request("/api/agent/consolidations", {
+    method: "POST",
+    body: JSON.stringify({ title, source_memory_ids: sourceMemoryIds }),
+  });
 }
 

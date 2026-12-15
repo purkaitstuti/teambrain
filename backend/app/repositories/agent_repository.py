@@ -8,6 +8,10 @@ def get_by_agent_id(db: Session, agent_id: str) -> Agent | None:
     return db.scalar(select(Agent).where(Agent.agent_id == agent_id))
 
 
+def get_by_api_key_hash(db: Session, api_key_hash: str) -> Agent | None:
+    return db.scalar(select(Agent).where(Agent.api_key_hash == api_key_hash))
+
+
 def create(db: Session, agent: Agent) -> Agent:
     db.add(agent)
     db.commit()

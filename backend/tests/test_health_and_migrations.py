@@ -34,7 +34,7 @@ def test_alembic_initial_migration_runs_twice(db_setup, tmp_path, monkeypatch):
         tables = set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
-    assert {"agents", "memories", "memory_history", "integration_records"} <= tables
+    assert {"agents", "memories", "memory_history", "integration_records", "admin_sessions"} <= tables
 
 
 def test_frontend_api_client_covers_memory_endpoints():

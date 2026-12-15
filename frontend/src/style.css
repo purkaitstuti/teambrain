@@ -426,6 +426,14 @@ h1 {
 }
 
 
+.context-input-group select.edit-type-select {
+  width: auto;
+  flex: 0 1 220px;
+  min-width: 180px;
+  padding: 13px 14px;
+}
+
+
 .context-result {
   margin-top: 20px;
   padding: 20px;
@@ -438,6 +446,13 @@ h1 {
 .context-result h3 {
   margin-bottom: 12px;
   font-size: 16px;
+}
+
+
+.context-requester {
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: #78869f;
 }
 
 
@@ -569,7 +584,8 @@ h1 {
 
 
 .form-group input,
-.form-group textarea {
+.form-group textarea,
+.form-group select {
   width: 100%;
   padding: 12px 14px;
   background: #151e30;
@@ -584,14 +600,16 @@ h1 {
 
 
 .form-group input:focus,
-.form-group textarea:focus {
+.form-group textarea:focus,
+.form-group select:focus {
   border-color: #7569ed;
   box-shadow: 0 0 0 3px rgba(117, 105, 237, 0.2);
 }
 
 
 .form-group input:disabled,
-.form-group textarea:disabled {
+.form-group textarea:disabled,
+.form-group select:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
@@ -1522,3 +1540,104 @@ button.nav.active {
   font-size: 11px;
   margin: 0;
 }
+
+.login-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: min(420px, 100%);
+}
+
+.login-brand {
+  margin-bottom: 16px;
+}
+
+.login-note {
+  color: #9aa7c2;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.login-btn {
+  width: 100%;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.admin-user {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dev-mode-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #f2b04e;
+}
+
+.logout-btn {
+  width: 100%;
+  justify-content: center;
+  margin: 8px 0;
+}
+
+.one-time-key {
+  background: #121a2b;
+  border: 1px solid #28344b;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.one-time-key p {
+  margin: 0;
+  font-size: 12px;
+  color: #f2b04e;
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.one-time-key code {
+  word-break: break-all;
+  color: #edf1fa;
+  font-size: 12px;
+}
+
+.credential-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.danger-btn {
+  color: #ff8a8a;
+}
+
+.autofill-btn {
+  margin-top: 8px;
+}
+
+.autofill-hint {
+  text-align: center;
+  margin-top: 12px;
+}
+
+/* Task 6 lifecycle + review */
+.lifecycle-superseded { background: #6b7280; color: #fff; }
+.lifecycle-conflicted { background: #b91c1c; color: #fff; }
+.lifecycle-under_review { background: #b45309; color: #fff; }
+.lifecycle-potentially_outdated { background: #92400e; color: #fff; }
+.relationships-list li { margin-bottom: 8px; }
+.review-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
