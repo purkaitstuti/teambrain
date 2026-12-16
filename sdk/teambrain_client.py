@@ -677,3 +677,24 @@ class TeamBrainClient:
         return self._request(
             "POST", f"/api/admin/consolidations/{consolidation_id}/review", body=body
         )
+
+    # -- reliability / diagnostics (Task 8, administrator only) -----------
+
+    def get_reliability(self):
+        """Administrator only: DB/Geniffy/sync/job health summary."""
+        return self._request("GET", "/api/admin/reliability")
+
+    def list_jobs(self, status=None, limit=50, offset=0):
+        """Administrator only: background jobs, optionally filtered by status."""
+        params = {"limit": limit, "offset": offset}
+        if status:
+            params["status"] = status
+        return self._request("GET", "/api/admin/jobs", params=params)
+
+    def retry_job(self, job_id):
+        """Administrator only: requeue a failed background job."""
+        return self._request("POST", f"/api/admin/jobs/{job_id}/retry")
+
+    def retry_failed_sync(self):
+        """Administrator only: enqueue Geniffy sync retries for pending/failed memories."""
+        return self._request("POST", "/api/admin/sync/retry-failed")

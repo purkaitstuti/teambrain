@@ -1,5 +1,6 @@
 from app.models.admin_session import AdminSession
 from app.models.agent import Agent
+from app.models.background_job import BackgroundJob, IdempotencyKey
 from app.models.agent_task import AgentTask
 from app.models.consolidation import Consolidation
 from app.models.discussion import DiscussionAuthorKind, DiscussionMessage
@@ -28,6 +29,8 @@ from app.models.workspace_task import (
 __all__ = [
     "ActivityEvent",
     "AdminSession",
+    "BackgroundJob",
+    "IdempotencyKey",
     "Agent",
     "AgentTask",
     "Consolidation",

@@ -9,7 +9,7 @@ capture results instead of creating duplicate knowledge).
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -148,6 +148,29 @@ def record_checkpoint(db: Session, task: AgentTask) -> AgentTask:
     return task
 
 
+def claim_terminal_transition(db: Session, task: AgentTask, target_status: str) -> bool:
+    """Atomically claim the terminal transition (Task 8 concurrency).
+
+    Exactly one concurrent caller wins: the conditional UPDATE only
+    applies while the task is non-terminal. The claim is committed
+    immediately so other workers observe the terminal status before
+    capture runs; capture itself is deduped per entry, so a resumed
+    claim after a mid-capture crash does not duplicate knowledge.
+    Returns True iff this caller claimed the transition.
+    """
+    result = db.execute(
+        update(AgentTask)
+        .where(AgentTask.id == task.id, AgentTask.status.notin_(TERMINAL_STATUSES))
+        .values(status=target_status, completed_at=utcnow())
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        return False
+    db.commit()
+    db.refresh(task)
+    return True
+
+
 def finish_task(
     db: Session,
     task: AgentTask,
@@ -180,6 +203,7 @@ __all__ = [
     "TASK_IN_PROGRESS",
     "TASK_STARTED",
     "TERMINAL_STATUSES",
+    "claim_terminal_transition",
     "create_task",
     "finish_task",
     "get_task",

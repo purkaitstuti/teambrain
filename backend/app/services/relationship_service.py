@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -650,13 +650,38 @@ def review_relationship(
     reviewer: str,
     reason: str | None = None,
 ) -> MemoryRelationship:
-    """Administrator review. decision: approve | reject | resolve."""
+    """Administrator review. decision: approve | reject | resolve.
+
+    Terminal decisions are claim-once under concurrency: the first
+    reviewer wins via a conditional UPDATE on ``reviewed_at IS NULL``.
+    Repeating the same decision is idempotent; a conflicting decision
+    after a terminal decision raises ValueError instead of flipping it.
+    """
     rel = get_relationship(db, relationship_id)
     if rel is None:
         raise RelationshipNotFoundError(f"Relationship {relationship_id} not found")
+    _expected = {"approve": REVIEW_APPROVED, "reject": REVIEW_REJECTED, "resolve": REVIEW_RESOLVED}
+    if decision not in _expected:
+        raise ValueError(f"Unknown review decision: {decision}")
+    if rel.reviewed_at is not None:
+        if rel.review_status == _expected[decision]:
+            return rel
+        raise ValueError("Relationship has already been reviewed; conflicting terminal decisions are not allowed.")
+    if decision == "approve" and rel.status == STATUS_REJECTED:
+        raise ValueError("A rejected relationship cannot be approved; declare it anew.")
+    claimed = db.execute(
+        update(MemoryRelationship)
+        .where(MemoryRelationship.id == relationship_id, MemoryRelationship.reviewed_at.is_(None))
+        .values(reviewed_by=reviewer, reviewed_at=utcnow(), review_reason=reason)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        fresh = get_relationship(db, relationship_id)
+        if fresh is not None and fresh.review_status == _expected[decision]:
+            return fresh
+        raise ValueError("Relationship has already been reviewed; conflicting terminal decisions are not allowed.")
+    db.refresh(rel)
     if decision == "approve":
-        if rel.status == STATUS_REJECTED:
-            raise ValueError("A rejected relationship cannot be approved; declare it anew.")
         rel.status = STATUS_CONFIRMED
         rel.review_status = REVIEW_APPROVED
         rel.needs_review = False

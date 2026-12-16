@@ -516,3 +516,24 @@ export async function createConsolidation(title, sourceMemoryIds) {
   });
 }
 
+// -- reliability / diagnostics (Task 8, administrator only) ----------------
+
+export async function getReliability() {
+  return request("/api/admin/reliability");
+}
+
+export async function listJobs(status = null, limit = 50, offset = 0) {
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (status) params.set("status", status);
+  const data = await request(`/api/admin/jobs?${params.toString()}`);
+  return data.jobs || [];
+}
+
+export async function retryJob(jobId) {
+  return request(`/api/admin/jobs/${jobId}/retry`, { method: "POST" });
+}
+
+export async function retryFailedSync() {
+  return request("/api/admin/sync/retry-failed", { method: "POST" });
+}
+

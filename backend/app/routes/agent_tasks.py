@@ -22,6 +22,8 @@ Completion is idempotent: repeating it returns the stored capture
 results without creating duplicate knowledge.
 """
 
+import time
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -160,6 +162,48 @@ def _summarize(results: list[dict]) -> dict:
     return summary
 
 
+def _replay_response(task) -> dict:
+    return {
+        "task": task_to_dict(task),
+        "capture_results": task.capture_results or [],
+        "capture_summary": _summarize(task.capture_results or []),
+        "idempotent_replay": True,
+    }
+
+
+def _begin_terminal(db, task, target_status: str):
+    """Resolve terminal-transition concurrency (Task 8).
+
+    Returns ("claimed", task) when this caller owns the transition and
+    must run capture, or ("replay", response) when the same outcome was
+    already applied. Conflicting terminal outcomes raise 409. The
+    claim itself is an atomic conditional UPDATE committed before
+    capture, so two simultaneous completions cannot both capture.
+    """
+    for _ in range(3):
+        if task.status == target_status and task.capture_results is not None:
+            return "replay", _replay_response(task)
+        if task.status in TERMINAL_STATUSES and task.status != target_status:
+            raise HTTPException(status_code=409, detail="Task is already finished with a different outcome.")
+        if task.status == target_status:
+            # Claimed by a concurrent request whose capture is still in
+            # flight (or crashed before storing results). Poll briefly
+            # for the winner's results; capture dedupe makes resuming
+            # safe if they never appear.
+            for _poll in range(20):
+                time.sleep(0.1)
+                db.expire_all()
+                fresh = task_service.get_task(db, task.task_ref)
+                if fresh is not None and fresh.capture_results is not None:
+                    return "replay", _replay_response(fresh)
+            return "claimed", task
+        if task_service.claim_terminal_transition(db, task, target_status):
+            return "claimed", task
+        db.expire_all()
+        task = task_service.get_task(db, task.task_ref)
+    raise HTTPException(status_code=409, detail="Task is already finished with a different outcome.")
+
+
 @router.post("")
 def start_task(
     data: TaskCreate,
@@ -296,15 +340,10 @@ def complete_task(
     """
     task = _resolve_task(db, task_ref)
     _check_actor(principal, data.agent_id, task)
-    if task.status == TASK_COMPLETED and task.capture_results is not None:
-        return {
-            "task": task_to_dict(task),
-            "capture_results": task.capture_results,
-            "capture_summary": _summarize(task.capture_results),
-            "idempotent_replay": True,
-        }
-    if task.status in TERMINAL_STATUSES:
-        raise HTTPException(status_code=409, detail="Task is already finished with a different outcome.")
+    _mode, _payload = _begin_terminal(db, task, TASK_COMPLETED)
+    if _mode == "replay":
+        return _payload
+    task = _payload
 
     results: list[dict] = []
     if data.summary and data.summary.strip():
@@ -352,15 +391,10 @@ def fail_task(
     resolutions; a bare failure creates no permanent knowledge."""
     task = _resolve_task(db, task_ref)
     _check_actor(principal, data.agent_id, task)
-    if task.status == TASK_FAILED and task.capture_results is not None:
-        return {
-            "task": task_to_dict(task),
-            "capture_results": task.capture_results,
-            "capture_summary": _summarize(task.capture_results),
-            "idempotent_replay": True,
-        }
-    if task.status in TERMINAL_STATUSES:
-        raise HTTPException(status_code=409, detail="Task is already finished with a different outcome.")
+    _mode, _payload = _begin_terminal(db, task, TASK_FAILED)
+    if _mode == "replay":
+        return _payload
+    task = _payload
 
     results: list[dict] = []
     error_text = " ".join(part for part in (data.reason, data.error) if part and part.strip()).strip()
@@ -411,15 +445,10 @@ def cancel_task(
     explicitly supplied."""
     task = _resolve_task(db, task_ref)
     _check_actor(principal, data.agent_id, task)
-    if task.status == TASK_CANCELLED and task.capture_results is not None:
-        return {
-            "task": task_to_dict(task),
-            "capture_results": task.capture_results,
-            "capture_summary": _summarize(task.capture_results),
-            "idempotent_replay": True,
-        }
-    if task.status in TERMINAL_STATUSES:
-        raise HTTPException(status_code=409, detail="Task is already finished with a different outcome.")
+    _mode, _payload = _begin_terminal(db, task, TASK_CANCELLED)
+    if _mode == "replay":
+        return _payload
+    task = _payload
 
     entries = list(data.reusable_findings) + list(data.findings)
     results = _run_capture(

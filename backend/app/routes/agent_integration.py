@@ -13,13 +13,13 @@ memory_service, and shape a consistent response/error envelope.
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.security import Principal, effective_agent_id, get_principal
-from app.services import memory_service, workspace_service
+from app.services import idempotency_service, memory_service, workspace_service
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Integration"])
 
@@ -114,6 +114,7 @@ def save_knowledge(
     data: KnowledgeCreate,
     db: Session = Depends(get_db),
     principal: Principal = Depends(get_principal),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     """Post-task knowledge submission through the existing memory service.
 
@@ -160,6 +161,16 @@ def save_knowledge(
                 raise HTTPException(status_code=403, detail="Workspace access requires agent or admin authentication.")
         except workspace_service.WorkspacePermissionError:
             raise HTTPException(status_code=403, detail="Insufficient workspace permissions.")
+
+    _idem_payload = data.model_dump()
+    if idempotency_key:
+        _stored, _conflict = idempotency_service.lookup(
+            db, "agent.knowledge", idempotency_key, agent_id, _idem_payload
+        )
+        if _conflict:
+            raise HTTPException(status_code=409, detail="Idempotency-Key already used with a different payload for this agent.")
+        if _stored is not None:
+            return _stored
 
     metadata = dict(data.metadata or {})
     if data.task_ref and "task_ref" not in metadata:
@@ -260,6 +271,11 @@ def save_knowledge(
     }
     if duplicate_check == "related":
         response["similarity"] = similarity
+    if idempotency_key:
+        idempotency_service.store(
+            db, "agent.knowledge", idempotency_key, agent_id, _idem_payload,
+            200, response, resource_id=memory["id"],
+        )
     return response
 
 

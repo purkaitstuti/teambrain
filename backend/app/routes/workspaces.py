@@ -1,14 +1,16 @@
 """Workspace management and membership endpoints."""
 
 from sqlalchemy import select
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.models.human_user import HumanUser
 from app.models.workspace import MembershipRole, Workspace, WorkspaceMembership, WorkspaceStatus, has_permission
 from app.security import Principal, get_principal, require_human
+from app.services import idempotency_service
 from app.services.workspace_service import (
     WorkspaceNotFoundError,
     WorkspacePermissionError,
@@ -185,6 +187,7 @@ def add_member_endpoint(
     data: MembershipCreate,
     principal: Principal = Depends(require_human),
     db: Session = Depends(get_db),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     workspace = get_workspace_by_id(db, workspace_id_str)
     if workspace is None:
@@ -198,6 +201,17 @@ def add_member_endpoint(
     if not data.human_user_id and not data.agent_id:
         raise HTTPException(status_code=400, detail="Either human_user_id or agent_id required.")
 
+    _idem_payload = data.model_dump()
+    _idem_scope = f"ws.member.add:{workspace.id}"
+    if idempotency_key:
+        _stored, _conflict = idempotency_service.lookup(
+            db, _idem_scope, idempotency_key, principal.human.user_id, _idem_payload
+        )
+        if _conflict:
+            raise HTTPException(status_code=409, detail="Idempotency-Key already used with a different payload.")
+        if _stored is not None:
+            return _stored
+
     try:
         membership = add_member(
             db,
@@ -207,12 +221,22 @@ def add_member_endpoint(
             agent_id=data.agent_id,
             role=data.role,
         )
+    except IntegrityError:
+        # Concurrent duplicate membership lost the unique-constraint race.
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Member already exists in this workspace.")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except WorkspacePermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
-    return _membership_to_dict(membership, db)
+    response_body = _membership_to_dict(membership, db)
+    if idempotency_key:
+        idempotency_service.store(
+            db, _idem_scope, idempotency_key, principal.human.user_id, _idem_payload,
+            200, response_body, resource_id=membership.id,
+        )
+    return response_body
 
 
 @router.patch("/{workspace_id_str}/members/{member_id}")

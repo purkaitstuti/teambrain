@@ -17,6 +17,7 @@ from app.models.memory import (
 )
 from app.models.memory_history import MemoryHistory
 from app.repositories import agent_repository, memory_repository
+from app.observability import log_event
 from app.services import geniffy_service
 from app.services.agent_service import get_agent_labels
 
@@ -189,6 +190,7 @@ def _mark_synced(db: Session, memory: Memory) -> Memory:
     memory.last_sync_at = utcnow()
     db.commit()
     db.refresh(memory)
+    log_event("geniffy.synced", memory_id=memory.id, agent_id=memory.agent_id or "", attempts=memory.sync_attempts)
     return memory
 
 
@@ -293,8 +295,16 @@ def create_memory(
         db.refresh(memory)
         _mark_synced(db, memory)
     except Exception as error:
-        print("GENIFFY SAVE ERROR:", _safe_error(error))
+        log_event("geniffy.save_failed", level=40, memory_id=memory.id, agent_id=agent_id or "", error=_safe_error(error))
         _mark_failed(db, memory, error)
+        # Persisted locally; schedule background recovery (restart-safe).
+        try:
+            from app.services.job_service import enqueue_memory_sync
+
+            enqueue_memory_sync(db, memory.id, actor_id=agent_id)
+        except Exception:
+            db.rollback()
+            log_event("geniffy.save_failed_enqueue_error", level=40, memory_id=memory.id, agent_id=agent_id or "")
     return memory_to_dict(db, memory)
 
 
@@ -314,7 +324,7 @@ def retry_sync(db: Session, memory_id: int) -> dict:
         db.refresh(memory)
         _mark_synced(db, memory)
     except Exception as error:
-        print("GENIFFY RETRY ERROR:", _safe_error(error))
+        log_event("geniffy.retry_failed", level=40, memory_id=memory.id, agent_id=memory.agent_id or "", error=_safe_error(error))
         _mark_failed(db, memory, error)
     return memory_to_dict(db, memory)
 

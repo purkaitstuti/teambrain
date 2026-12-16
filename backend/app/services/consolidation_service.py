@@ -24,7 +24,7 @@ import hashlib
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -287,6 +287,17 @@ def review_consolidation(
     item = get_consolidation(db, consolidation_id)
     if item is None:
         raise ConsolidationNotFoundError(f"Consolidation {consolidation_id} not found")
+    if decision not in ("approve", "reject"):
+        raise ValueError(f"Unknown review decision: {decision}")
+    # Terminal decisions are claim-once under concurrency (conditional
+    # UPDATE): same decision repeats idempotently, conflicting terminal
+    # decisions are rejected instead of flipping a published/rejected
+    # consolidation.
+    if item.reviewed_at is not None:
+        _decided = {CONSOLIDATION_PUBLISHED: "approve", CONSOLIDATION_REJECTED: "reject"}
+        if _decided.get(item.status) == decision:
+            return item
+        raise ValueError("Consolidation has already been reviewed; conflicting terminal decisions are not allowed.")
     if decision == "approve":
         if is_stale(db, item):
             raise ValueError(
@@ -298,8 +309,18 @@ def review_consolidation(
     elif decision == "reject":
         item.status = CONSOLIDATION_REJECTED
         item.needs_review = False
-    else:
-        raise ValueError(f"Unknown review decision: {decision}")
+    claimed = db.execute(
+        update(Consolidation)
+        .where(Consolidation.id == consolidation_id, Consolidation.reviewed_at.is_(None))
+        .values(reviewed_by=reviewer, reviewed_at=utcnow(), review_reason=reason)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        fresh = get_consolidation(db, consolidation_id)
+        _decided = {CONSOLIDATION_PUBLISHED: "approve", CONSOLIDATION_REJECTED: "reject"}
+        if fresh is not None and _decided.get(fresh.status) == decision:
+            return fresh
+        raise ValueError("Consolidation has already been reviewed; conflicting terminal decisions are not allowed.")
     item.reviewed_by = reviewer
     item.reviewed_at = utcnow()
     item.review_reason = reason

@@ -1,6 +1,6 @@
 """Discussion endpoints for workspace collaboration."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from app.models.workspace import MembershipRole, WorkspaceMembership
 from app.models.discussion import DiscussionAuthorKind, DiscussionMessage
 from app.models.workspace_task import WorkspaceTask
 from app.security import Principal, get_principal, require_human
+from app.services import idempotency_service
 from app.services.workspace_service import require_workspace_access
 import app.services.workspace_service as workspace_service
 
@@ -84,6 +85,7 @@ def create_message(
     data: MessageCreate,
     principal: Principal = Depends(require_human),
     db: Session = Depends(get_db),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     workspace = workspace_service.get_workspace_by_id(db, workspace_id_str)
     if workspace is None:
@@ -93,6 +95,17 @@ def create_message(
         membership = require_workspace_access(db, workspace.id, human_user_id=principal.human.user_id, permission="discussions.post")
     except Exception as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+    _idem_payload = data.model_dump()
+    _idem_scope = f"discussion.post:{workspace.id}"
+    if idempotency_key:
+        _stored, _conflict = idempotency_service.lookup(
+            db, _idem_scope, idempotency_key, principal.human.user_id, _idem_payload
+        )
+        if _conflict:
+            raise HTTPException(status_code=409, detail="Idempotency-Key already used with a different payload.")
+        if _stored is not None:
+            return _stored
 
     # If replying to a thread, verify the parent message exists and is in the same workspace
     if data.thread_id:
@@ -139,7 +152,13 @@ def create_message(
     except Exception:
         pass
 
-    return _message_to_dict(message, db)
+    response_body = _message_to_dict(message, db)
+    if idempotency_key:
+        idempotency_service.store(
+            db, _idem_scope, idempotency_key, principal.human.user_id, _idem_payload,
+            200, response_body, resource_id=message.id,
+        )
+    return response_body
 
 
 @router.get("/{workspace_id_str}/discussions")

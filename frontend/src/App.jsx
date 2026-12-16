@@ -36,6 +36,10 @@ import {
   getTask,
   getMemoryRelationships,
   getReviewQueue,
+  getReliability,
+  listJobs,
+  retryJob,
+  retryFailedSync,
   reviewRelationship,
   reviewConsolidation,
   listConsolidations,
@@ -1224,6 +1228,11 @@ function App() {
   const [selectedTask, setSelectedTask] = useState(null);
   const [reviewQueue, setReviewQueue] = useState({ relationships: [], consolidations: [], stale_consolidations: [] });
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [reliability, setReliability] = useState(null);
+  const [reliabilityJobs, setReliabilityJobs] = useState([]);
+  const [reliabilityLoading, setReliabilityLoading] = useState(false);
+  const [reliabilityError, setReliabilityError] = useState(null);
+  const [reliabilityBusy, setReliabilityBusy] = useState(false);
 
   // Workspace state
   const [workspaces, setWorkspaces] = useState([]);
@@ -1352,6 +1361,50 @@ function App() {
     }
   };
 
+  const loadReliability = async () => {
+    setReliabilityLoading(true);
+    setReliabilityError(null);
+    try {
+      const [summary, failedJobs] = await Promise.all([
+        getReliability(),
+        listJobs("failed", 20),
+      ]);
+      setReliability(summary);
+      setReliabilityJobs(failedJobs);
+    } catch (err) {
+      setReliabilityError(err.message);
+    } finally {
+      setReliabilityLoading(false);
+    }
+  };
+
+  const handleRetryJob = async (jobId) => {
+    if (!window.confirm(`Retry background job #${jobId}? It will be requeued for processing.`)) return;
+    setReliabilityBusy(true);
+    try {
+      await retryJob(jobId);
+      await loadReliability();
+    } catch (err) {
+      window.alert(`Job retry failed: ${err.message}`);
+    } finally {
+      setReliabilityBusy(false);
+    }
+  };
+
+  const handleRetryFailedSync = async () => {
+    if (!window.confirm("Enqueue Geniffy sync retries for all pending/failed memories? Retries are idempotent and will not duplicate synced memories.")) return;
+    setReliabilityBusy(true);
+    try {
+      const data = await retryFailedSync();
+      window.alert(`Enqueued ${data.enqueued ?? 0} sync job(s) for ${data.considered ?? 0} pending/failed memor${data.considered === 1 ? "y" : "ies"}.`);
+      await loadReliability();
+    } catch (err) {
+      window.alert(`Sync retry failed: ${err.message}`);
+    } finally {
+      setReliabilityBusy(false);
+    }
+  };
+
   const handleReviewRelationship = async (id, decision) => {
     const reason = window.prompt(`Reason for ${decision} (optional):`, "") || null;
     setReviewBusy(true);
@@ -1384,6 +1437,7 @@ function App() {
     if (view === "failed-fixes") loadFailedFixes();
     if (view === "tasks") loadTasks();
     if (view === "review") loadReview();
+    if (view === "reliability") loadReliability();
     if (view === "workspaces") loadWorkspaces();
     if (view === "workspace-overview" && selectedWorkspace) {
       loadWorkspaceMembers(selectedWorkspace.workspace_id);
@@ -2070,6 +2124,7 @@ function App() {
     "agent-activity": "AGENT ACTIVITY",
     "tasks": "TASKS",
     "review": "REVIEW QUEUE",
+    "reliability": "RELIABILITY",
     "agents": "AGENTS",
     "workspaces": "WORKSPACES",
     "workspace-overview": "WORKSPACE OVERVIEW",
@@ -2110,6 +2165,7 @@ function App() {
         <button type="button" className={`nav ${activeNav === "agent-activity" ? "active" : ""}`} onClick={() => handleNav("agent-activity")}><GitBranch /> Agent Activity</button>
         <button type="button" className={`nav ${activeNav === "tasks" ? "active" : ""}`} onClick={() => handleNav("tasks")}><FileText /> Tasks</button>
         <button type="button" className={`nav ${activeNav === "review" ? "active" : ""}`} onClick={() => handleNav("review")}><Shield /> Review Queue</button>
+        {isAdmin && <button type="button" className={`nav ${activeNav === "reliability" ? "active" : ""}`} onClick={() => handleNav("reliability")}><Activity /> Reliability</button>}
         <button type="button" className={`nav ${activeNav === "agents" ? "active" : ""}`} onClick={() => handleNav("agents")}><Users /> Agents</button>
 
         <p className="label">MY WORKSPACES</p>
@@ -2659,6 +2715,90 @@ function App() {
               </>
             )}
             </section>
+        )}
+
+        {activeNav === "reliability" && (
+          <section className="page-section" id="reliability">
+            <div className="section-header">
+              <h2>Reliability Dashboard</h2>
+              <button className="secondary" onClick={() => loadReliability()} disabled={reliabilityLoading}>
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+            {reliabilityLoading && <p className="muted">Loading operational status...</p>}
+            {reliabilityError && (
+              <div className="error-banner">
+                <AlertCircle size={16} /> Failed to load reliability status: {reliabilityError}
+              </div>
+            )}
+            {!reliabilityLoading && !reliabilityError && reliability && (
+              <>
+                <div className="overview-grid">
+                  <div className="overview-card">
+                    <h3>Database</h3>
+                    <p className="stat-value">{reliability.database}</p>
+                  </div>
+                  <div className="overview-card">
+                    <h3>Geniffy</h3>
+                    <p className="stat-value">{reliability.geniffy?.configured ? "Configured" : "Not configured"}</p>
+                  </div>
+                  <div className="overview-card">
+                    <h3>Pending sync</h3>
+                    <p className="stat-value">{reliability.memory_sync?.pending ?? 0}</p>
+                    <p className="muted">Oldest pending: {reliability.memory_sync?.oldest_pending_age_seconds != null ? `${Math.round(reliability.memory_sync.oldest_pending_age_seconds)}s` : "—"}</p>
+                  </div>
+                  <div className="overview-card">
+                    <h3>Failed sync</h3>
+                    <p className="stat-value">{reliability.memory_sync?.failed ?? 0}</p>
+                    <p className="muted">Synced: {reliability.memory_sync?.synced ?? 0}</p>
+                  </div>
+                  <div className="overview-card">
+                    <h3>Background jobs</h3>
+                    <p className="stat-value">{reliability.jobs?.pending ?? 0} pending</p>
+                    <p className="muted">Running: {reliability.jobs?.running ?? 0} · Failed: {reliability.jobs?.failed ?? 0} · Completed: {reliability.jobs?.completed ?? 0}</p>
+                  </div>
+                </div>
+
+                <div className="section-actions">
+                  <button className="primary" onClick={handleRetryFailedSync} disabled={reliabilityBusy || !(reliability.memory_sync?.pending || reliability.memory_sync?.failed)}>
+                    Retry failed sync
+                  </button>
+                </div>
+
+                <h3>Failed background jobs</h3>
+                {reliabilityJobs.length === 0 && <p className="muted">No failed jobs.</p>}
+                <div className="activity-list">
+                  {reliabilityJobs.map((job) => (
+                    <article key={job.id} className="activity-item" style={{ cursor: "default" }}>
+                      <div className="activity-icon"><AlertCircle size={16} /></div>
+                      <div className="activity-main">
+                        <p className="activity-title">Job #{job.id} · {job.job_type} <span className="status-badge lifecycle-conflicted">failed</span></p>
+                        <p className="muted activity-meta">Attempts: {job.attempts}/{job.max_attempts}{job.dedupe_key ? ` · ${job.dedupe_key}` : ""}</p>
+                        {job.last_error && <p className="muted activity-meta">Error: {job.last_error}</p>}
+                        <div className="review-actions">
+                          <button className="secondary" disabled={reliabilityBusy} onClick={() => handleRetryJob(job.id)}>Retry job</button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+
+                <h3>Recent operational errors</h3>
+                {(reliability.recent_errors || []).length === 0 && <p className="muted">No recent errors.</p>}
+                <div className="activity-list">
+                  {(reliability.recent_errors || []).map((err, idx) => (
+                    <article key={`${err.kind}-${err.id}-${idx}`} className="activity-item" style={{ cursor: "default" }}>
+                      <div className="activity-icon"><AlertCircle size={16} /></div>
+                      <div className="activity-main">
+                        <p className="activity-title">{err.kind === "job" ? `Job #${err.id} (${err.job_type})` : `Memory #${err.memory_id} sync failed`}</p>
+                        {err.error && <p className="muted activity-meta">{err.error}</p>}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
         )}
 
         {/* Workspace views */}

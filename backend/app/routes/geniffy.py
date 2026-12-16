@@ -275,6 +275,12 @@ def retry_sync(
     _check_memory_author(principal, db, memory_id)
     try:
         memory = memory_service.retry_sync(db, memory_id)
+        if memory["sync_status"] != "synced":
+            # Still failing: hand off to the background worker for
+            # bounded exponential-backoff retries instead of losing it.
+            from app.services.job_service import enqueue_memory_sync
+
+            enqueue_memory_sync(db, memory["id"], actor_id=principal.agent_id or principal.username or "")
         return {
             "status": "saved" if memory["sync_status"] == "synced" else "sync_failed",
             "memory": memory,
