@@ -1,5 +1,8 @@
 """Workspace management and membership endpoints."""
 
+import secrets
+from typing import Literal
+
 from sqlalchemy import select
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -7,8 +10,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.models.agent import utcnow
 from app.models.human_user import HumanUser
-from app.models.workspace import MembershipRole, Workspace, WorkspaceMembership, WorkspaceStatus, has_permission
+from app.models.workspace import (
+    MembershipRole,
+    Workspace,
+    WorkspaceInvite,
+    WorkspaceMembership,
+    WorkspaceStatus,
+    has_permission,
+)
 from app.security import Principal, get_principal, require_human
 from app.services import idempotency_service
 from app.services.workspace_service import (
@@ -50,6 +61,61 @@ class MembershipUpdate(BaseModel):
     role: MembershipRole
 
 
+class InviteCreate(BaseModel):
+    human_user_id: str | None = None
+    email: str | None = Field(default=None, max_length=255)
+    role: MembershipRole = MembershipRole.MEMBER
+
+
+class InviteRespond(BaseModel):
+    decision: Literal["accept", "decline"]
+
+
+class InviteByEmail(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    role: MembershipRole = MembershipRole.MEMBER
+    workspace_id: str | None = None
+
+
+def _invite_to_dict(invite: WorkspaceInvite, db: Session) -> dict:
+    workspace = get_workspace(db, invite.workspace_id)
+    invited_user = db.scalar(
+        select(HumanUser).where(HumanUser.user_id == invite.invited_human_user_id)
+    )
+    invited_by = db.scalar(
+        select(HumanUser).where(HumanUser.user_id == invite.invited_by_user_id)
+    )
+    return {
+        "id": invite.id,
+        "invite_id": invite.invite_id,
+        "workspace_id": workspace.workspace_id if workspace else None,
+        "workspace_name": workspace.name if workspace else None,
+        "workspace_description": workspace.description if workspace else "",
+        "role": invite.role,
+        "status": invite.status,
+        "created_at": invite.created_at.timestamp() if invite.created_at else None,
+        "responded_at": invite.responded_at.timestamp() if invite.responded_at else None,
+        "invited_user": (
+            {
+                "user_id": invited_user.user_id,
+                "name": invited_user.name,
+                "email": invited_user.email,
+            }
+            if invited_user
+            else None
+        ),
+        "invited_by": (
+            {
+                "user_id": invited_by.user_id,
+                "name": invited_by.name,
+                "email": invited_by.email,
+            }
+            if invited_by
+            else None
+        ),
+    }
+
+
 def _workspace_to_dict(workspace: Workspace) -> dict:
     return {
         "id": workspace.id,
@@ -84,6 +150,7 @@ def _membership_to_dict(membership: WorkspaceMembership, db: Session) -> dict:
 
 
 @router.post("")
+@router.post("/", include_in_schema=False)
 def create_workspace_endpoint(
     data: WorkspaceCreate,
     principal: Principal = Depends(require_human),
@@ -96,6 +163,7 @@ def create_workspace_endpoint(
 
 
 @router.get("")
+@router.get("/", include_in_schema=False)
 def list_workspaces(
     principal: Principal = Depends(require_human),
     db: Session = Depends(get_db),
@@ -110,6 +178,183 @@ def list_workspaces(
             d["user_role"] = m.role
             workspaces.append(d)
     return {"workspaces": workspaces}
+
+
+@router.post("/invite-by-email")
+def invite_by_email(
+    data: InviteByEmail,
+    principal: Principal = Depends(require_human),
+    db: Session = Depends(get_db),
+):
+    """Invite an existing TeamBrain profile by email and share project access immediately."""
+    if data.role == MembershipRole.OWNER:
+        raise HTTPException(status_code=400, detail="Cannot invite with owner role.")
+
+    target_email = data.email.strip().lower()
+    if "@" not in target_email:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+
+    target_user = db.scalar(select(HumanUser).where(HumanUser.email == target_email))
+    if target_user is None or not target_user.active:
+        raise HTTPException(status_code=404, detail="No profile with that email exists on TeamBrain yet.")
+
+    if target_user.user_id == principal.human.user_id:
+        raise HTTPException(status_code=400, detail="You already have access to your project.")
+
+    workspace = None
+    actor_role = MembershipRole.OWNER
+    if data.workspace_id:
+        workspace = get_workspace_by_id(db, data.workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        try:
+            actor_membership = require_workspace_access(
+                db, workspace.id, human_user_id=principal.human.user_id, permission="members.invite"
+            )
+            actor_role = actor_membership.role
+        except WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Insufficient permissions to invite members.")
+    else:
+        manageable: list[tuple[Workspace, str]] = []
+        for m in get_user_memberships(db, principal.human.user_id):
+            if has_permission(m.role, "members.invite"):
+                ws = get_workspace(db, m.workspace_id)
+                if ws is not None and ws.status == WorkspaceStatus.ACTIVE:
+                    manageable.append((ws, m.role))
+
+        if len(manageable) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Please select which project you want to share access to.",
+            )
+        if len(manageable) == 1:
+            workspace, actor_role = manageable[0]
+
+        if workspace is None:
+            project_name = f"{principal.human.name}'s Project" if principal.human.name else "My Project"
+            workspace = create_workspace(
+                db,
+                name=project_name[:200],
+                description="Shared project memory",
+                creator_user_id=principal.human.user_id,
+            )
+            actor_role = MembershipRole.OWNER
+
+            from app.models.memory import Memory
+
+            unscoped = db.scalars(
+                select(Memory).where(
+                    Memory.human_user_id == principal.human.user_id,
+                    Memory.workspace_id.is_(None),
+                    Memory.deleted_at.is_(None),
+                )
+            ).all()
+            for mem in unscoped:
+                mem.workspace_id = workspace.id
+
+    existing_member = get_membership(db, workspace.id, human_user_id=target_user.user_id)
+    if existing_member is not None:
+        raise HTTPException(status_code=409, detail="This person already has access to your project.")
+
+    membership = WorkspaceMembership(
+        workspace_id=workspace.id,
+        human_user_id=target_user.user_id,
+        role=data.role,
+    )
+    db.add(membership)
+
+    now = utcnow()
+    pending_invites = db.scalars(
+        select(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace.id,
+            WorkspaceInvite.invited_human_user_id == target_user.user_id,
+            WorkspaceInvite.status == "pending",
+        )
+    ).all()
+    for p in pending_invites:
+        p.status = "accepted"
+        p.responded_at = now
+
+    invite = WorkspaceInvite(
+        invite_id="inv_" + secrets.token_urlsafe(16),
+        workspace_id=workspace.id,
+        invited_human_user_id=target_user.user_id,
+        invited_by_user_id=principal.human.user_id,
+        role=data.role,
+        status="accepted",
+        responded_at=now,
+    )
+    db.add(invite)
+    db.commit()
+    db.refresh(membership)
+    db.refresh(invite)
+
+    ws_dict = _workspace_to_dict(workspace)
+    ws_dict["user_role"] = actor_role
+    return {
+        "status": "invited",
+        "workspace": ws_dict,
+        "member": _membership_to_dict(membership, db),
+        "invite": _invite_to_dict(invite, db),
+    }
+
+
+@router.get("/invites/mine")
+def list_my_invites(
+    principal: Principal = Depends(require_human),
+    db: Session = Depends(get_db),
+):
+    """List pending project invites for the current human user."""
+    invites = db.scalars(
+        select(WorkspaceInvite)
+        .where(
+            WorkspaceInvite.invited_human_user_id == principal.human.user_id,
+            WorkspaceInvite.status == "pending",
+        )
+        .order_by(WorkspaceInvite.created_at.desc())
+    ).all()
+    return {"invites": [_invite_to_dict(inv, db) for inv in invites]}
+
+
+@router.post("/invites/{invite_id}/respond")
+def respond_to_invite(
+    invite_id: str,
+    data: InviteRespond,
+    principal: Principal = Depends(require_human),
+    db: Session = Depends(get_db),
+):
+    """Accept or decline a pending project invite."""
+    invite = db.scalar(select(WorkspaceInvite).where(WorkspaceInvite.invite_id == invite_id))
+    if invite is None or invite.invited_human_user_id != principal.human.user_id:
+        raise HTTPException(status_code=404, detail="Invite not found.")
+    if invite.status != "pending":
+        raise HTTPException(status_code=409, detail="Invite has already been responded to.")
+
+    workspace = get_workspace(db, invite.workspace_id)
+    if workspace is None or workspace.status != WorkspaceStatus.ACTIVE:
+        raise HTTPException(status_code=400, detail="Project workspace is no longer active.")
+
+    if data.decision == "accept":
+        existing = get_membership(db, workspace.id, human_user_id=principal.human.user_id)
+        if existing is None:
+            db.add(
+                WorkspaceMembership(
+                    workspace_id=workspace.id,
+                    human_user_id=principal.human.user_id,
+                    role=invite.role,
+                )
+            )
+        invite.status = "accepted"
+        invite.responded_at = utcnow()
+        db.commit()
+        ws_dict = _workspace_to_dict(workspace)
+        ws_dict["user_role"] = invite.role
+        return {"status": "accepted", "invite": _invite_to_dict(invite, db), "workspace": ws_dict}
+
+    invite.status = "declined"
+    invite.responded_at = utcnow()
+    db.commit()
+    return {"status": "declined", "invite": _invite_to_dict(invite, db)}
 
 
 @router.get("/{workspace_id_str}")
@@ -298,3 +543,136 @@ def remove_member_endpoint(
     db.delete(membership)
     db.commit()
     return {"status": "removed"}
+
+
+@router.get("/{workspace_id_str}/invites")
+def list_workspace_invites(
+    workspace_id_str: str,
+    principal: Principal = Depends(require_human),
+    db: Session = Depends(get_db),
+):
+    """List pending invites for a workspace."""
+    workspace = get_workspace_by_id(db, workspace_id_str)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+
+    try:
+        require_workspace_access(
+            db, workspace.id, human_user_id=principal.human.user_id, permission="members.invite"
+        )
+    except WorkspacePermissionError:
+        raise HTTPException(status_code=403, detail="Insufficient permissions to view invites.")
+
+    invites = db.scalars(
+        select(WorkspaceInvite)
+        .where(
+            WorkspaceInvite.workspace_id == workspace.id,
+            WorkspaceInvite.status == "pending",
+        )
+        .order_by(WorkspaceInvite.created_at.desc())
+    ).all()
+    return {"invites": [_invite_to_dict(inv, db) for inv in invites]}
+
+
+@router.post("/{workspace_id_str}/invites")
+def create_workspace_invite(
+    workspace_id_str: str,
+    data: InviteCreate,
+    principal: Principal = Depends(require_human),
+    db: Session = Depends(get_db),
+):
+    """Send a project invite to an existing TeamBrain human profile."""
+    workspace = get_workspace_by_id(db, workspace_id_str)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+
+    try:
+        require_workspace_access(
+            db, workspace.id, human_user_id=principal.human.user_id, permission="members.invite"
+        )
+    except WorkspacePermissionError:
+        raise HTTPException(status_code=403, detail="Insufficient permissions to invite members.")
+
+    if data.role == MembershipRole.OWNER:
+        raise HTTPException(status_code=400, detail="Cannot invite with owner role.")
+
+    target_user = None
+    if data.human_user_id:
+        target_user = db.scalar(
+            select(HumanUser).where(HumanUser.user_id == data.human_user_id.strip())
+        )
+    elif data.email:
+        target_user = db.scalar(
+            select(HumanUser).where(HumanUser.email == data.email.strip().lower())
+        )
+    else:
+        raise HTTPException(status_code=400, detail="Either human_user_id or email is required.")
+
+    if target_user is None or not target_user.active:
+        raise HTTPException(status_code=404, detail="Profile not found on TeamBrain.")
+
+    if target_user.user_id == principal.human.user_id:
+        raise HTTPException(status_code=400, detail="You are already a member of this project.")
+
+    existing_member = get_membership(db, workspace.id, human_user_id=target_user.user_id)
+    if existing_member is not None:
+        raise HTTPException(status_code=409, detail="Profile already has access to this project.")
+
+    existing_invite = db.scalar(
+        select(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace.id,
+            WorkspaceInvite.invited_human_user_id == target_user.user_id,
+            WorkspaceInvite.status == "pending",
+        )
+    )
+    if existing_invite is not None:
+        raise HTTPException(status_code=409, detail="An invite is already pending for this profile.")
+
+    invite = WorkspaceInvite(
+        invite_id="inv_" + secrets.token_urlsafe(16),
+        workspace_id=workspace.id,
+        invited_human_user_id=target_user.user_id,
+        invited_by_user_id=principal.human.user_id,
+        role=data.role,
+        status="pending",
+    )
+    db.add(invite)
+    db.commit()
+    db.refresh(invite)
+    return {"status": "invited", "invite": _invite_to_dict(invite, db)}
+
+
+@router.delete("/{workspace_id_str}/invites/{invite_id}")
+def revoke_workspace_invite(
+    workspace_id_str: str,
+    invite_id: str,
+    principal: Principal = Depends(require_human),
+    db: Session = Depends(get_db),
+):
+    """Cancel a pending workspace invite."""
+    workspace = get_workspace_by_id(db, workspace_id_str)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+
+    try:
+        require_workspace_access(
+            db, workspace.id, human_user_id=principal.human.user_id, permission="members.invite"
+        )
+    except WorkspacePermissionError:
+        raise HTTPException(status_code=403, detail="Insufficient permissions to revoke invites.")
+
+    invite = db.scalar(
+        select(WorkspaceInvite).where(
+            WorkspaceInvite.invite_id == invite_id,
+            WorkspaceInvite.workspace_id == workspace.id,
+        )
+    )
+    if invite is None:
+        raise HTTPException(status_code=404, detail="Invite not found.")
+    if invite.status != "pending":
+        raise HTTPException(status_code=409, detail="Only pending invites can be revoked.")
+
+    invite.status = "revoked"
+    invite.responded_at = utcnow()
+    db.commit()
+    return {"status": "revoked"}

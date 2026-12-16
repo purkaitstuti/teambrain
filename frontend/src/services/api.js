@@ -133,7 +133,10 @@ export async function humanRegister(email, name, password) {
     method: "POST",
     body: JSON.stringify({ email, name, password }),
   });
-  if (data.access_token) setHumanToken(data.access_token);
+  if (data.access_token) {
+    setAdminToken(null);
+    setHumanToken(data.access_token);
+  }
   return data;
 }
 
@@ -142,7 +145,22 @@ export async function humanLogin(email, password) {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
-  if (data.access_token) setHumanToken(data.access_token);
+  if (data.access_token) {
+    setAdminToken(null);
+    setHumanToken(data.access_token);
+  }
+  return data;
+}
+
+export async function humanGoogleLogin(accessToken) {
+  const data = await request("/api/auth/google", {
+    method: "POST",
+    body: JSON.stringify({ access_token: accessToken }),
+  });
+  if (data.access_token) {
+    setAdminToken(null);
+    setHumanToken(data.access_token);
+  }
   return data;
 }
 
@@ -162,17 +180,24 @@ export async function humanDeactivate() {
   return request("/api/auth/deactivate", { method: "POST" });
 }
 
+export async function searchUserProfiles(query, workspaceId = null, limit = 10) {
+  const params = new URLSearchParams({ query, limit: String(limit) });
+  if (workspaceId) params.set("workspace_id", workspaceId);
+  const data = await request(`/api/auth/users/search?${params.toString()}`);
+  return data.users || [];
+}
+
 // -- workspace management --------------------------------------------------
 
 export async function createWorkspace(name, description = "") {
-  return request("/api/workspaces/", {
+  return request("/api/workspaces", {
     method: "POST",
     body: JSON.stringify({ name, description }),
   });
 }
 
 export async function listWorkspaces() {
-  const data = await request("/api/workspaces/");
+  const data = await request("/api/workspaces");
   return data.workspaces || [];
 }
 
@@ -209,6 +234,47 @@ export async function updateWorkspaceMember(workspaceId, memberId, role) {
 export async function removeWorkspaceMember(workspaceId, memberId) {
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/members/${memberId}`, {
     method: "DELETE",
+  });
+}
+
+export async function listWorkspaceInvites(workspaceId) {
+  const data = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/invites`);
+  return data.invites || [];
+}
+
+export async function sendWorkspaceInvite(workspaceId, body) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/invites`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function inviteToProjectByEmail(email, role = "member", workspaceId = null) {
+  return request("/api/workspaces/invite-by-email", {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+      role,
+      ...(workspaceId ? { workspace_id: workspaceId } : {}),
+    }),
+  });
+}
+
+export async function revokeWorkspaceInvite(workspaceId, inviteId) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(inviteId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listMyWorkspaceInvites() {
+  const data = await request("/api/workspaces/invites/mine");
+  return data.invites || [];
+}
+
+export async function respondToWorkspaceInvite(inviteId, decision) {
+  return request(`/api/workspaces/invites/${encodeURIComponent(inviteId)}/respond`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
   });
 }
 
@@ -348,20 +414,30 @@ export async function listActivity(workspaceId, limit = 50, offset = 0) {
 
 // -- memory API (existing) ------------------------------------------------
 
-export async function createMemory(text, title = null, agentId = null) {
+export async function createMemory(text, title = null, agentId = null, workspaceId = null, options = {}) {
+  const payload = {
+    text,
+    title,
+    agent_id: agentId,
+    workspace_id: workspaceId,
+    ...(options.kind ? { kind: options.kind } : {}),
+    ...(options.visibility ? { visibility: options.visibility } : {}),
+    ...(options.metadata ? { metadata: options.metadata } : {}),
+  };
   return request("/api/memories/", {
     method: "POST",
-    body: JSON.stringify({ text, title, agent_id: agentId }),
+    body: JSON.stringify(payload),
   });
 }
 
-export async function listMemories(kind = null, limit = 50, cursor = 0, agentId = null, syncStatus = null) {
+export async function listMemories(kind = null, limit = 50, cursor = 0, agentId = null, syncStatus = null, workspaceId = null) {
   const params = new URLSearchParams();
   if (kind) params.set("kind", kind);
   params.set("limit", String(limit));
   params.set("cursor", String(cursor));
   if (agentId) params.set("agent_id", agentId);
   if (syncStatus) params.set("sync_status", syncStatus);
+  if (workspaceId !== null && workspaceId !== undefined) params.set("workspace_id", String(workspaceId));
   return request(`/api/memories/?${params.toString()}`);
 }
 
@@ -388,18 +464,20 @@ export async function deleteMemory(memoryId) {
   });
 }
 
-export async function searchMemories(query, limit = 5, agentId = null) {
+export async function searchMemories(query, limit = 5, agentId = null, workspaceId = null) {
   const params = new URLSearchParams({ query });
   if (limit !== undefined) {
     params.set("limit", String(limit));
   }
   if (agentId) params.set("agent_id", agentId);
+  if (workspaceId !== null && workspaceId !== undefined) params.set("workspace_id", String(workspaceId));
   return request(`/api/memories/search?${params.toString()}`);
 }
 
-export async function getContext(question, agentId = null) {
+export async function getContext(question, agentId = null, workspaceId = null) {
   const params = new URLSearchParams({ question });
   if (agentId) params.set("agent_id", agentId);
+  if (workspaceId !== null && workspaceId !== undefined) params.set("workspace_id", String(workspaceId));
   return request(`/api/memories/context?${params.toString()}`);
 }
 
@@ -437,6 +515,38 @@ export async function getAgentLabels(agentId) {
   return request(`/api/agents/${agentId}/labels`);
 }
 
+// -- connected agents (multi-user / multi-platform) ------------------------
+
+export async function listConnectedAgents(activeOnly = false) {
+  const params = new URLSearchParams();
+  if (activeOnly) params.set("active_only", "true");
+  return request(`/api/agents/connected?${params.toString()}`);
+}
+
+export async function connectMyAgent({ name, platform = "chatgpt", agentId = null, description = "", workspaceIds = [] }) {
+  const body = { name, platform, description, workspace_ids: workspaceIds };
+  if (agentId) body.agent_id = agentId;
+  return request("/api/agents/my", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function rotateMyAgentKey(agentId) {
+  return request(`/api/agents/my/${encodeURIComponent(agentId)}/rotate-api-key`, { method: "POST" });
+}
+
+export async function revokeMyAgentKey(agentId) {
+  return request(`/api/agents/my/${encodeURIComponent(agentId)}/revoke-api-key`, { method: "POST" });
+}
+
+export async function attachMyAgentWorkspace(agentId, workspaceId, role = "member") {
+  return request(`/api/agents/my/${encodeURIComponent(agentId)}/workspaces`, {
+    method: "POST",
+    body: JSON.stringify({ workspace_id: Number(workspaceId), role }),
+  });
+}
+
 // -- administrator authentication & agent credentials -----------------------
 
 export async function adminLogin(username, password) {
@@ -444,7 +554,10 @@ export async function adminLogin(username, password) {
     method: "POST",
     body: JSON.stringify({ username, password }),
   });
-  if (data.access_token) setAdminToken(data.access_token);
+  if (data.access_token) {
+    setHumanToken(null);
+    setAdminToken(data.access_token);
+  }
   return data;
 }
 

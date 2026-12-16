@@ -5,8 +5,9 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
 
-from app.db.database import check_database
+from app.db.database import check_database, get_db
 from app.observability import get_correlation_id, log_event, new_correlation_id, set_correlation_id, setup_logging
 from app.routes.admin import router as admin_router
 from app.routes.agent_integration import router as agent_integration_router
@@ -20,6 +21,8 @@ from app.routes.workspaces import router as workspaces_router
 from app.routes.workspace_tasks import router as workspace_tasks_router
 from app.routes.discussions import router as discussions_router
 from app.routes.notifications import router as notifications_router
+from app.mcp_server import router as mcp_router
+from app.mcp_oauth import router as mcp_oauth_router
 from app.security import Principal, admin_configured, auth_mode, require_admin, unauthenticated_dev_enabled
 
 setup_logging()
@@ -108,6 +111,8 @@ app.include_router(workspace_tasks_router)
 app.include_router(discussions_router)
 app.include_router(notifications_router)
 app.include_router(reliability_router)
+app.include_router(mcp_router)
+app.include_router(mcp_oauth_router)
 
 
 @app.get("/")
@@ -151,18 +156,16 @@ def health_ready():
 
 
 @app.get("/health/deps")
-def health_deps(principal: Principal = Depends(require_admin)):
+def health_deps(
+    principal: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     """Dependency diagnostics (administrator-only): DB, Geniffy config,
     sync backlog and background-job counts. No secrets, no probing of
     Geniffy (that would be an expensive/external call on every poll)."""
-    from app.db.database import get_session_factory
     from app.routes.reliability import _geniffy_configured, reliability_summary
 
-    db = get_session_factory()()
-    try:
-        summary = reliability_summary(db)
-    finally:
-        db.close()
+    summary = reliability_summary(db)
     return {
         "database": summary["database"],
         "geniffy": summary["geniffy"],

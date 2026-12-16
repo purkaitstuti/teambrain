@@ -99,6 +99,39 @@ def require_workspace_access(
     return membership
 
 
+def get_accessible_workspace_ids(
+    db: Session,
+    *,
+    human_user_id: str | None = None,
+    agent_id: str | None = None,
+    permission: str | None = None,
+) -> list[int]:
+    """Return IDs of active workspaces accessible to the given human or agent."""
+    memberships: list[WorkspaceMembership] = []
+    if human_user_id:
+        memberships.extend(get_user_memberships(db, human_user_id))
+    if agent_id:
+        memberships.extend(get_agent_memberships(db, agent_id))
+    if not memberships:
+        return []
+    candidate_ids = [
+        m.workspace_id
+        for m in memberships
+        if not permission or has_permission(m.role, permission)
+    ]
+    if not candidate_ids:
+        return []
+    active_ids = list(
+        db.scalars(
+            select(Workspace.id).where(
+                Workspace.id.in_(candidate_ids),
+                Workspace.status == WorkspaceStatus.ACTIVE,
+            )
+        ).all()
+    )
+    return active_ids
+
+
 def create_workspace(
     db: Session, name: str, description: str, creator_user_id: str
 ) -> Workspace:
@@ -168,6 +201,40 @@ def add_member(
     return membership
 
 
+def attach_owned_agent(
+    db: Session,
+    workspace_id: int,
+    owner_human_user_id: str,
+    agent_id: str,
+    role: MembershipRole = MembershipRole.MEMBER,
+) -> WorkspaceMembership:
+    """Attach a human user's own personal AI agent to a workspace they belong to.
+
+    Collaborators with ``knowledge.create`` may connect their own personal
+    agent at ``MEMBER`` (or ``VIEWER``) role; elevating to ``ADMIN`` still
+    requires ``members.invite``.
+    """
+    required_perm = "members.invite" if role == MembershipRole.ADMIN else "knowledge.create"
+    require_workspace_access(
+        db, workspace_id, human_user_id=owner_human_user_id, permission=required_perm
+    )
+    agent = db.scalar(select(Agent).where(Agent.agent_id == agent_id))
+    if agent is None or not agent.active:
+        raise ValueError("Agent not found or inactive.")
+    if getattr(agent, "owner_human_user_id", None) != owner_human_user_id:
+        raise WorkspacePermissionError("You can only attach agents you own.")
+    existing = get_membership(db, workspace_id, agent_id=agent_id)
+    if existing:
+        raise ValueError("Agent is already a member of this workspace.")
+    membership = WorkspaceMembership(
+        workspace_id=workspace_id, agent_id=agent_id, role=role
+    )
+    db.add(membership)
+    db.commit()
+    db.refresh(membership)
+    return membership
+
+
 def change_member_role(
     db: Session,
     workspace_id: int,
@@ -218,24 +285,68 @@ def remove_member(
 
 
 def can_access_memory(
-    db: Session, memory_id: int, human_user_id: str | None = None, agent_id: str | None = None
+    db: Session,
+    memory_or_id,
+    human_user_id: str | None = None,
+    agent_id: str | None = None,
+    *,
+    principal=None,
+    can_administer: bool = False,
+    permission: str = "knowledge.read",
 ) -> bool:
-    """Check if a human or agent can access a memory based on workspace membership."""
+    """Check if a human, agent, or principal can access a memory (workspace + private checks)."""
     from app.models.memory import Memory
 
-    memory = db.get(Memory, memory_id)
-    if memory is None or memory.deleted_at is not None:
+    if isinstance(memory_or_id, int):
+        memory = db.get(Memory, memory_or_id)
+    else:
+        memory = memory_or_id
+    if memory is None or getattr(memory, "deleted_at", None) is not None:
         return False
 
-    # Legacy memories without workspace_id are accessible to all (backward compatibility)
-    if memory.workspace_id is None:
+    if principal is not None:
+        can_administer = bool(getattr(principal, "can_administer", False))
+        if getattr(principal, "is_human", False):
+            human_user_id = principal.human_user_id
+        elif getattr(principal, "is_agent", False):
+            agent_id = principal.agent_id
+
+    if can_administer:
         return True
 
-    try:
-        require_workspace_access(db, memory.workspace_id, human_user_id, agent_id, "knowledge.read")
-        return True
-    except WorkspacePermissionError:
+    workspace_id = getattr(memory, "workspace_id", None)
+    if workspace_id is not None:
+        try:
+            require_workspace_access(
+                db,
+                workspace_id,
+                human_user_id=human_user_id,
+                agent_id=agent_id,
+                permission=permission,
+            )
+        except WorkspacePermissionError:
+            return False
+
+    extra_meta = getattr(memory, "extra_metadata", None) or {}
+    visibility = extra_meta.get("visibility", "shared")
+    if visibility == "private":
+        mem_human_id = getattr(memory, "human_user_id", None)
+        mem_agent_id = getattr(memory, "agent_id", None)
+        if human_user_id and mem_human_id == human_user_id:
+            return True
+        if agent_id and mem_agent_id == agent_id:
+            return True
+        if human_user_id and mem_agent_id:
+            mem_agent = db.scalar(select(Agent).where(Agent.agent_id == mem_agent_id))
+            if mem_agent is not None and getattr(mem_agent, "owner_human_user_id", None) == human_user_id:
+                return True
+        if agent_id and mem_human_id:
+            caller_agent = db.scalar(select(Agent).where(Agent.agent_id == agent_id))
+            if caller_agent is not None and getattr(caller_agent, "owner_human_user_id", None) == mem_human_id:
+                return True
         return False
+
+    return True
 
 
 def can_create_memory(

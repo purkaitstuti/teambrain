@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.memory import Memory
@@ -48,6 +48,8 @@ def list_memories(
     agent_id: str | None = None,
     sync_status: str | None = None,
     workspace_id: int | None = None,
+    allowed_workspace_ids: list[int] | None = None,
+    visibility_filter=None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[Memory], int]:
@@ -65,8 +67,22 @@ def list_memories(
     if workspace_id is not None:
         query = query.where(Memory.workspace_id == workspace_id)
         count_query = count_query.where(Memory.workspace_id == workspace_id)
+    elif allowed_workspace_ids is not None:
+        if allowed_workspace_ids:
+            ws_clause = or_(Memory.workspace_id.is_(None), Memory.workspace_id.in_(allowed_workspace_ids))
+        else:
+            ws_clause = Memory.workspace_id.is_(None)
+        query = query.where(ws_clause)
+        count_query = count_query.where(ws_clause)
+
+    query = query.order_by(Memory.created_at.desc(), Memory.id.desc())
+    if visibility_filter is not None:
+        all_rows = [row for row in db.scalars(query).all() if visibility_filter(row)]
+        total = len(all_rows)
+        return all_rows[offset : offset + limit], total
+
     total = db.scalar(count_query) or 0
-    query = query.order_by(Memory.created_at.desc(), Memory.id.desc()).offset(offset).limit(limit)
+    query = query.offset(offset).limit(limit)
     return list(db.scalars(query).all()), int(total)
 
 

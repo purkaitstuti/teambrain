@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.models.agent_task import TASK_CANCELLED, TASK_COMPLETED, TASK_FAILED, TERMINAL_STATUSES
 from app.security import Principal, effective_agent_id, get_principal
-from app.services import capture_service, memory_service, task_service
+from app.services import capture_service, memory_service, task_service, workspace_service
 from app.services.task_service import (
     DuplicateTaskRefError,
     TaskNotFoundError,
@@ -46,6 +46,7 @@ class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     description: str = Field(default="", max_length=2000000)
     project: str | None = Field(default=None, max_length=200)
+    workspace_id: int | None = None
     metadata: dict | None = None
     task_ref: str | None = Field(default=None, max_length=100, pattern="^[a-zA-Z0-9_\\-\\.]+$")
     capture_enabled: bool = True
@@ -215,6 +216,23 @@ def start_task(
     agent_id = effective_agent_id(principal, data.agent_id)
     if not agent_id:
         raise HTTPException(status_code=400, detail="agent_id is required.")
+    if data.workspace_id is not None:
+        try:
+            if principal.is_agent:
+                workspace_service.require_workspace_access(
+                    db, data.workspace_id, agent_id=principal.agent_id, permission="knowledge.read"
+                )
+            elif principal.is_human:
+                workspace_service.require_workspace_access(
+                    db, data.workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read"
+                )
+            elif not principal.can_administer:
+                raise HTTPException(status_code=403, detail="Insufficient workspace permissions.")
+        except workspace_service.WorkspacePermissionError:
+            raise HTTPException(status_code=403, detail="Insufficient workspace permissions.")
+    task_metadata = dict(data.metadata or {})
+    if data.workspace_id is not None:
+        task_metadata["workspace_id"] = data.workspace_id
     try:
         task = task_service.create_task(
             db,
@@ -222,7 +240,7 @@ def start_task(
             title=data.title,
             description=data.description,
             project=data.project,
-            metadata=data.metadata,
+            metadata=task_metadata,
             task_ref=data.task_ref,
             capture_enabled=data.capture_enabled,
         )
@@ -233,8 +251,12 @@ def start_task(
 
     query_text = f"{data.title} {data.description}".strip()
     try:
-        context = memory_service.get_context(db, query_text, agent_id, limit=data.limit)
-        memories = memory_service.search_memories(db, query_text, data.limit, agent_id)
+        context = memory_service.get_context(
+            db, query_text, agent_id, limit=data.limit, workspace_id=data.workspace_id, principal=principal
+        )
+        memories = memory_service.search_memories(
+            db, query_text, data.limit, agent_id, workspace_id=data.workspace_id, principal=principal
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:

@@ -18,7 +18,7 @@ from app.models.memory import (
 from app.models.memory_history import MemoryHistory
 from app.repositories import agent_repository, memory_repository
 from app.observability import log_event
-from app.services import geniffy_service
+from app.services import agent_service, geniffy_service, workspace_service
 from app.services.agent_service import get_agent_labels
 
 
@@ -105,9 +105,11 @@ def memory_to_dict(db: Session, memory: Memory, include_history: bool = False) -
         "agent_id": memory.agent_id,
         "agent_name": agent.name if agent else None,
         "agent_type": agent.type if agent else None,
+        "agent_platform": (getattr(agent, "platform", "custom") or "custom") if agent else None,
         "human_user_id": memory.human_user_id,
         "human_name": human.name if human else None,
         "workspace_id": memory.workspace_id,
+        "visibility": ((memory.extra_metadata or {}).get("visibility") or "shared"),
         "labels": labels,
         "metadata": memory.extra_metadata or {},
         "lifecycle_status": getattr(memory, "lifecycle_status", "current") or "current",
@@ -305,6 +307,29 @@ def create_memory(
         except Exception:
             db.rollback()
             log_event("geniffy.save_failed_enqueue_error", level=40, memory_id=memory.id, agent_id=agent_id or "")
+    if agent_id:
+        try:
+            agent_service.record_agent_activity(
+                db, agent_id, contributed=1, synced=(memory.sync_status == SYNC_SYNCED)
+            )
+        except Exception:
+            pass
+    if workspace_id is not None and (memory.extra_metadata or {}).get("visibility", "shared") != "private":
+        try:
+            from app.services import notification_service
+
+            notification_service.emit_activity(
+                db,
+                workspace_id=workspace_id,
+                event_type="memory.created",
+                actor_id=agent_id or human_user_id,
+                actor_kind="agent" if agent_id else ("human" if human_user_id else "system"),
+                title=memory.title or "Shared memory added",
+                description=(memory.content or "")[:200],
+                related_memory_id=memory.id,
+            )
+        except Exception:
+            pass
     return memory_to_dict(db, memory)
 
 
@@ -323,6 +348,11 @@ def retry_sync(db: Session, memory_id: int) -> dict:
         db.commit()
         db.refresh(memory)
         _mark_synced(db, memory)
+        if memory.agent_id:
+            try:
+                agent_service.record_agent_activity(db, memory.agent_id, synced=True)
+            except Exception:
+                pass
     except Exception as error:
         log_event("geniffy.retry_failed", level=40, memory_id=memory.id, agent_id=memory.agent_id or "", error=_safe_error(error))
         _mark_failed(db, memory, error)
@@ -337,13 +367,30 @@ def list_memories(
     agent_id: str | None = None,
     sync_status: str | None = None,
     workspace_id: int | None = None,
+    *,
+    principal=None,
 ) -> dict:
+    allowed_workspace_ids = None
+    visibility_filter = None
+    if principal is not None and not getattr(principal, "can_administer", False):
+        allowed_workspace_ids = workspace_service.get_accessible_workspace_ids(
+            db,
+            human_user_id=principal.human_user_id if principal.is_human else None,
+            agent_id=principal.agent_id if principal.is_agent else None,
+            permission="knowledge.read",
+        )
+        visibility_filter = lambda row: workspace_service.can_access_memory(
+            db, row, principal=principal, permission="knowledge.read"
+        )
+
     rows, total = memory_repository.list_memories(
         db,
         kind=kind,
         agent_id=agent_id,
         sync_status=sync_status,
         workspace_id=workspace_id,
+        allowed_workspace_ids=allowed_workspace_ids,
+        visibility_filter=visibility_filter,
         limit=limit,
         offset=cursor,
     )
@@ -363,8 +410,79 @@ def get_memory_detail(db: Session, memory_id: int) -> dict:
     return memory_to_dict(db, memory, include_history=True)
 
 
+def _local_keyword_candidates(
+    db: Session,
+    query: str,
+    limit: int,
+    workspace_id: int | None = None,
+    principal=None,
+    exclude_ids: set[int] | None = None,
+    only_unsynced: bool = False,
+) -> list[dict]:
+    """Deterministic local DB keyword lookup for outage-persisted or workspace-scoped records."""
+    query_terms = _token_set(query) - _STOPWORDS
+    if not query_terms:
+        query_terms = _token_set(query)
+    if not query_terms:
+        return []
+
+    allowed_workspace_ids = None
+    visibility_filter = None
+    if principal is not None and not getattr(principal, "can_administer", False):
+        allowed_workspace_ids = workspace_service.get_accessible_workspace_ids(
+            db,
+            human_user_id=principal.human_user_id if principal.is_human else None,
+            agent_id=principal.agent_id if principal.is_agent else None,
+            permission="knowledge.read",
+        )
+        visibility_filter = lambda row: workspace_service.can_access_memory(
+            db, row, principal=principal, permission="knowledge.read"
+        )
+
+    rows, _total = memory_repository.list_memories(
+        db,
+        workspace_id=workspace_id,
+        allowed_workspace_ids=allowed_workspace_ids,
+        visibility_filter=visibility_filter,
+        limit=200,
+        offset=0,
+    )
+    scored: list[tuple[int, Memory, list[str]]] = []
+    seen = exclude_ids or set()
+    for row in rows:
+        if row.id in seen:
+            continue
+        if only_unsynced and row.sync_status == SYNC_SYNCED:
+            continue
+        matched = _matched_terms(query, row.title, row.content)
+        if not matched:
+            # Check raw non-stopword tokens too
+            raw_matched = sorted(query_terms & _token_set(f"{row.title or ''} {row.content or ''}"))
+            matched = raw_matched
+        if matched:
+            scored.append((len(matched), row, matched))
+    scored.sort(key=lambda item: (-item[0], -item[1].id))
+    results: list[dict] = []
+    for idx, (_score, row, matched) in enumerate(scored[:limit], start=1):
+        entry = memory_to_dict(db, row)
+        entry["status"] = row.sync_status
+        entry["matched_terms"] = matched
+        entry["relevance_note"] = (
+            f"Local keyword rank #{idx}; matched terms: {', '.join(matched)}."
+        )
+        results.append(entry)
+    return results
+
+
 def search_memories(
-    db: Session, query: str, limit: int = 5, agent_id: str | None = None, workspace_id: int | None = None
+    db: Session,
+    query: str,
+    limit: int = 5,
+    agent_id: str | None = None,
+    workspace_id: int | None = None,
+    *,
+    principal=None,
+    allow_local_fallback: bool = False,
 ) -> list[dict]:
     # agent_id identifies the requesting agent; it must be registered if given.
     # It is deliberately NOT passed to Geniffy as labels: in Geniffy, labels on
@@ -373,14 +491,27 @@ def search_memories(
     # Shared memory is searched across all agents; attribution comes from the
     # local record during enrichment below.
     _resolve_agent_id(db, agent_id)
-    raw_results = geniffy_service.search_memories(query, limit * 3, None)  # fetch more for filtering
+    geniffy_unavailable = False
+    try:
+        raw_results = geniffy_service.search_memories(query, max(limit * 4, 20), None)
+    except Exception:
+        if not allow_local_fallback:
+            raise
+        raw_results = []
+        geniffy_unavailable = True
+
     items = jsonable_encoder(raw_results)
     if not isinstance(items, list):
         items = [items]
     enriched: list[dict] = []
+    seen_db_ids: set[int] = set()
+    restrict_scope = workspace_id is not None or (
+        principal is not None and not getattr(principal, "can_administer", False)
+    )
     for rank, item in enumerate(items, start=1):
         if not isinstance(item, dict):
-            enriched.append({"text": str(item), "db_id": None})
+            if not restrict_scope:
+                enriched.append({"text": str(item), "db_id": None})
             continue
         record = None
         geniffy_id = item.get("id") if isinstance(item.get("id"), int) else None
@@ -390,15 +521,18 @@ def search_memories(
             record = memory_repository.get_by_geniffy_id(db, geniffy_id)
         if record is None and source_id is not None:
             record = memory_repository.get_by_geniffy_source_id(db, str(source_id))
-        if record is None:
+        if record is None and not restrict_scope:
             record = _backfill_from_geniffy_dict(db, item)
         if record is not None:
-            # Workspace filtering: skip memories from other workspaces
             if workspace_id is not None and record.workspace_id != workspace_id:
                 continue
-            # Legacy memories (no workspace_id) are visible in all workspaces
-            if workspace_id is not None and record.workspace_id is None:
-                pass  # Allow legacy memories
+            if principal is not None and not workspace_service.can_access_memory(
+                db, record, principal=principal, permission="knowledge.read"
+            ):
+                continue
+            if record.id in seen_db_ids:
+                continue
+            seen_db_ids.add(record.id)
             if geniffy_id is not None and record.geniffy_id is None:
                 record.geniffy_id = geniffy_id
                 memory_repository.save(db, record)
@@ -408,7 +542,7 @@ def search_memories(
             merged["matched_terms"] = _matched_terms(query, record.title, record.content)
             merged["relevance_note"] = _relevance_note(rank, merged["matched_terms"])
             enriched.append(merged)
-        else:
+        elif not restrict_scope:
             merged = dict(item)
             merged["db_id"] = None
             merged["matched_terms"] = _matched_terms(query, item.get("text") or item.get("content"), item.get("about"))
@@ -416,6 +550,24 @@ def search_memories(
             enriched.append(merged)
         if len(enriched) >= limit:
             break
+
+    # Supplement with local DB records (unsynced outage memories, or authorized
+    # workspace/user/agent hits when Geniffy's top-N wasn't scoped).
+    if len(enriched) < limit:
+        is_unrestricted = workspace_id is None and (
+            principal is None or getattr(principal, "can_administer", False)
+        )
+        local_hits = _local_keyword_candidates(
+            db,
+            query,
+            limit - len(enriched),
+            workspace_id=workspace_id,
+            principal=principal,
+            exclude_ids=seen_db_ids,
+            only_unsynced=(not geniffy_unavailable and is_unrestricted),
+        )
+        enriched.extend(local_hits)
+
     # Task 6: batch-annotate lifecycle/relationship state so retrieved
     # memories never appear as unquestioned current facts when they are
     # superseded or conflicted. Additive fields only (backward compatible).
@@ -437,17 +589,114 @@ def search_memories(
             for key in ("contradicts", "related_memory_ids", "supersession_candidates", "conflict_warning"):
                 if key in ann:
                     entry[key] = ann[key]
-    return enriched[:limit]
+    final_results = enriched[:limit]
+    if agent_id:
+        try:
+            agent_service.record_agent_activity(db, agent_id, retrieved=len(final_results))
+        except Exception:
+            pass
+    return final_results
 
 
-def get_context(db: Session, question: str, agent_id: str | None = None, limit: int = 12, workspace_id: int | None = None):
+def _should_use_filtered_context(db: Session, workspace_id: int | None, principal) -> bool:
+    if workspace_id is not None:
+        return True
+    if principal is None or getattr(principal, "can_administer", False):
+        return False
+    # If any workspace-scoped or private memory exists in DB, build context
+    # strictly from access-controlled memories so Geniffy's raw cross-tenant
+    # context never leaks restricted data.
+    any_scoped = db.scalar(
+        select(Memory.id)
+        .where(Memory.deleted_at.is_(None), Memory.workspace_id.is_not(None))
+        .limit(1)
+    )
+    if any_scoped is not None:
+        return True
+    rows, _ = memory_repository.list_memories(db, limit=100, offset=0)
+    return any(((m.extra_metadata or {}).get("visibility") == "private") for m in rows)
+
+
+def get_context(
+    db: Session,
+    question: str,
+    agent_id: str | None = None,
+    limit: int = 12,
+    workspace_id: int | None = None,
+    *,
+    principal=None,
+    allow_local_fallback: bool = False,
+):
     # Same rule as search_memories: validate the requesting agent if given,
     # but never filter Geniffy by its labels, so context spans all agents.
     _resolve_agent_id(db, agent_id)
-    # For context, we still use Geniffy's broad search but could filter results
-    # if workspace_id is provided. For now, return Geniffy context as-is since
-    # it's used for LLM context generation, not direct display.
-    return geniffy_service.get_context(question, limit=limit, agent_labels=None)
+    try:
+        raw_context = geniffy_service.get_context(question, limit=limit, agent_labels=None)
+    except Exception:
+        if not allow_local_fallback:
+            raise
+        raw_context = None
+
+    if raw_context is not None and not _should_use_filtered_context(db, workspace_id, principal):
+        return raw_context
+
+    memories = search_memories(
+        db,
+        question,
+        limit=limit,
+        agent_id=agent_id,
+        workspace_id=workspace_id,
+        principal=principal,
+        allow_local_fallback=True,
+    )
+    if not memories:
+        return ""
+    return "\n\n".join((m.get("content") or m.get("text") or "") for m in memories)
+
+
+def get_context_bundle(
+    db: Session,
+    question: str,
+    agent_id: str | None = None,
+    limit: int = 8,
+    workspace_id: int | None = None,
+    *,
+    principal=None,
+    allow_local_fallback: bool = True,
+) -> dict:
+    """Return both formatted context/answer and attributed source memories."""
+    context_text = get_context(
+        db,
+        question,
+        agent_id=agent_id,
+        limit=limit,
+        workspace_id=workspace_id,
+        principal=principal,
+        allow_local_fallback=allow_local_fallback,
+    )
+    memories = search_memories(
+        db,
+        question,
+        limit=limit,
+        agent_id=agent_id,
+        workspace_id=workspace_id,
+        principal=principal,
+        allow_local_fallback=allow_local_fallback,
+    )
+    if not context_text and memories:
+        context_text = "\n\n".join((m.get("content") or m.get("text") or "") for m in memories)
+    notes: list[str] = []
+    try:
+        from app.services import relationship_service
+
+        notes = relationship_service.context_notes(db, memories)
+    except Exception:
+        notes = []
+    return {
+        "context": context_text,
+        "memories": memories,
+        "knowledge_state_notes": notes,
+    }
 
 
 # Duplicate-detection thresholds (deterministic local token metrics over
@@ -496,7 +745,14 @@ def _is_duplicate(metrics: dict) -> bool:
     )
 
 
-def check_duplicate(db: Session, content: str, title: str | None, agent_id: str | None) -> dict:
+def check_duplicate(
+    db: Session,
+    content: str,
+    title: str | None,
+    agent_id: str | None,
+    workspace_id: int | None = None,
+    principal=None,
+) -> dict:
     """Check whether a proposed memory duplicates existing shared knowledge.
 
     Candidates come from Geniffy semantic search (ranked, across all
@@ -509,7 +765,9 @@ def check_duplicate(db: Session, content: str, title: str | None, agent_id: str 
     """
     query = f"{title or ''} {content}".strip()[:500]
     try:
-        results = search_memories(db, query, 10, agent_id)
+        results = search_memories(
+            db, query, 10, agent_id, workspace_id=workspace_id, principal=principal
+        )
     except ValueError:
         raise
     except Exception as error:
@@ -569,6 +827,13 @@ def correct_memory(
     except Exception as error:
         print("GENIFFY CORRECT ERROR:", _safe_error(error))
         _mark_failed(db, memory, error)
+    if actor_id:
+        try:
+            agent_service.record_agent_activity(
+                db, actor_id, synced=(memory.sync_status == SYNC_SYNCED)
+            )
+        except Exception:
+            pass
     # Task 6: a corrected source may invalidate derived consolidations.
     try:
         from app.services import consolidation_service

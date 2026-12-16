@@ -132,7 +132,9 @@ def hash_human_password(password: str, iterations: int = PBKDF2_ITERATIONS) -> s
     )
 
 
-def verify_human_password(password: str, stored_hash: str) -> bool:
+def verify_human_password(password: str, stored_hash: str | None) -> bool:
+    if not stored_hash:
+        return False
     try:
         scheme, iterations, salt_b64, digest_b64 = stored_hash.split("$", 3)
         if scheme != "pbkdf2_sha256":
@@ -358,6 +360,25 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     ):
         return Principal(kind="agent", agent=agent)
 
+    from app.models.mcp_oauth import McpOAuthToken
+
+    mcp_tok = db.scalar(
+        select(McpOAuthToken).where(McpOAuthToken.token_hash == hash_token(token))
+    )
+    if (
+        mcp_tok is not None
+        and mcp_tok.revoked_at is None
+        and _as_aware(mcp_tok.expires_at) > utcnow()
+    ):
+        bound_agent = agent_repository.get_by_agent_id(db, mcp_tok.agent_id)
+        if (
+            bound_agent is not None
+            and bound_agent.active
+            and bound_agent.api_key_hash == mcp_tok.agent_key_hash
+            and bound_agent.api_key_revoked_at is None
+        ):
+            return Principal(kind="agent", agent=bound_agent)
+
     raise HTTPException(status_code=401, detail=GENERIC_AUTH_ERROR)
 
 
@@ -392,17 +413,29 @@ def effective_agent_id(principal: Principal, supplied_agent_id: str | None) -> s
     return supplied_agent_id
 
 
-def require_memory_author(principal: Principal, memory_agent_id: str | None) -> None:
-    """Corrections by agents are recorded under their own identity
-    (enforced by ``effective_agent_id``); deletion and sync-retry are
-    restricted to the original authoring agent or an administrator."""
+def require_memory_author(
+    principal: Principal,
+    memory_agent_id: str | None,
+    memory_human_user_id: str | None = None,
+) -> None:
+    """Corrections are recorded under the caller's identity (enforced by
+    ``effective_agent_id``); deletion and sync-retry are restricted to the
+    original authoring agent, original authoring human user, or an
+    administrator.
+    """
     if principal.can_administer:
         return
     if principal.is_agent and memory_agent_id == principal.agent_id:
         return
+    if (
+        principal.is_human
+        and memory_human_user_id is not None
+        and memory_human_user_id == principal.human_user_id
+    ):
+        return
     raise HTTPException(
         status_code=403,
-        detail="Only the original authoring agent or an administrator may perform this operation.",
+        detail="Only the original authoring agent, author, or an administrator may perform this operation.",
     )
 
 

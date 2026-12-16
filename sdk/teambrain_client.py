@@ -128,6 +128,20 @@ class TeamBrainClient:
         """Retrieve a registered agent's information by agent ID."""
         return self._request("GET", f"/api/agents/{urllib.parse.quote(agent_id, safe='')}")
 
+    def list_connected_agents(self, active_only=False):
+        """List connected agents visible to the authenticated principal."""
+        params = {"active_only": "true"} if active_only else None
+        return self._request("GET", "/api/agents/connected", params=params).get("agents", [])
+
+    def connect_my_agent(self, name, platform="chatgpt", agent_id=None, description="", workspace_ids=None):
+        """Connect a personal AI agent (requires human auth); returns {status, agent, api_key}."""
+        body = {"name": name, "platform": platform, "description": description}
+        if agent_id is not None:
+            body["agent_id"] = agent_id
+        if workspace_ids is not None:
+            body["workspace_ids"] = workspace_ids
+        return self._request("POST", "/api/agents/my", body=body)
+
     # -- human authentication ----------------------------------------------
     def register_human(self, email, name, password):
         """Register a new human user. Returns the registration response
@@ -409,24 +423,29 @@ class TeamBrainClient:
         return response.get("activity", [])
 
     # -- standardized workflow -------------------------------------------
-    def get_context(self, agent_id, task, project=None, metadata=None, limit=5):
+    def get_context(self, agent_id, task, project=None, metadata=None, limit=5, workspace_id=None):
         """Pre-task context retrieval. Returns the full response dict:
         {agent_id, task, project, context, memories} where memories are
         attributed shared-memory hits from all agents."""
         body = {"agent_id": agent_id, "task": task, "limit": limit}
         if project is not None:
             body["project"] = project
+        if workspace_id is not None:
+            body["workspace_id"] = workspace_id
         if metadata is not None:
             body["metadata"] = metadata
         return self._request("POST", "/api/agent/context", body=body)
 
-    def search_memories(self, agent_id, query, limit=5):
+    def search_memories(self, agent_id, query, limit=5, workspace_id=None):
         """Search shared memory independently of a task. Returns the list
         of memory result dicts (original author attribution preserved)."""
+        params = {"agent_id": agent_id, "query": query, "limit": limit}
+        if workspace_id is not None:
+            params["workspace_id"] = workspace_id
         response = self._request(
             "GET",
             "/api/agent/search",
-            params={"agent_id": agent_id, "query": query, "limit": limit},
+            params=params,
         )
         return response.get("results", [])
 
@@ -443,6 +462,8 @@ class TeamBrainClient:
         updates_memory_id=None,
         derived_from_memory_ids=None,
         depends_on_memory_ids=None,
+        workspace_id=None,
+        visibility=None,
     ):
         """Post-task knowledge submission. Returns the creation response,
         including status (saved|sync_failed|duplicate), sync_status,
@@ -452,6 +473,8 @@ class TeamBrainClient:
         similar memory already exists (see existing_memory in the response);
         set allow_duplicate=True to store another copy anyway."""
         body = {"agent_id": agent_id, "content": content}
+        if visibility is not None:
+            body["visibility"] = visibility
         if title is not None:
             body["title"] = title
         if task_ref is not None:
@@ -460,6 +483,8 @@ class TeamBrainClient:
             body["category"] = category
         if metadata is not None:
             body["metadata"] = metadata
+        if workspace_id is not None:
+            body["workspace_id"] = workspace_id
         if allow_duplicate:
             body["allow_duplicate"] = True
         if supersedes_memory_id is not None:
@@ -472,12 +497,81 @@ class TeamBrainClient:
             body["depends_on_memory_ids"] = depends_on_memory_ids
         return self._request("POST", "/api/agent/knowledge", body=body)
 
+    def record_failed_fix(
+        self,
+        agent_id,
+        problem,
+        failed_approach,
+        why_failed,
+        successful_alternative=None,
+        task_ref=None,
+        workspace_id=None,
+        visibility="shared",
+    ):
+        """Record a failed fix/approach so other agents avoid repeating it."""
+        lines = [
+            f"Problem: {problem}",
+            f"Failed approach: {failed_approach}",
+            f"Why it failed: {why_failed}",
+        ]
+        if successful_alternative:
+            lines.append(f"Successful alternative: {successful_alternative}")
+        return self.save_knowledge(
+            agent_id=agent_id,
+            content="\n".join(lines),
+            title=f"Failed fix: {problem[:120]}",
+            task_ref=task_ref,
+            category="failed_approach",
+            metadata={
+                "problem": problem,
+                "failed_approach": failed_approach,
+                "why_failed": why_failed,
+                "successful_alternative": successful_alternative,
+                "task_ref": task_ref,
+            },
+            workspace_id=workspace_id,
+            visibility=visibility,
+        )
+
+    def report_changes(
+        self,
+        agent_id,
+        summary,
+        title="Implementation change report",
+        files=None,
+        task_ref=None,
+        workspace_id=None,
+        visibility="shared",
+    ):
+        """Report implementation changes to shared project memory."""
+        content = summary
+        if files:
+            content = f"{summary}\n\nChanged files: {', '.join(files)}"
+        return self.save_knowledge(
+            agent_id=agent_id,
+            content=content,
+            title=title,
+            task_ref=task_ref,
+            category="implementation",
+            metadata={"files": list(files or []), "task_ref": task_ref},
+            workspace_id=workspace_id,
+            visibility=visibility,
+        )
+
+    def mcp_call(self, method, params=None, req_id=1):
+        """Call TeamBrain's MCP JSON-RPC 2.0 endpoint (/api/mcp)."""
+        return self._request(
+            "POST",
+            "/api/mcp",
+            body={"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}},
+        )
+
     # -- task lifecycle / automatic knowledge capture ----------------------
     # Entries may be plain strings or dicts with content/text/title/
     # category/metadata/allow_duplicate. TeamBrain captures only what is
     # explicitly supplied here; it does not observe agent internals.
     def start_task(self, agent_id, title, description="", project=None, metadata=None,
-                   task_ref=None, capture_enabled=True, limit=5):
+                   task_ref=None, capture_enabled=True, limit=5, workspace_id=None):
         """Start a tracked task and retrieve shared context. Creates no
         permanent knowledge. Returns {task, context, memories}; use
         task['task_ref'] for subsequent lifecycle calls."""
@@ -485,6 +579,8 @@ class TeamBrainClient:
                 "capture_enabled": capture_enabled, "limit": limit}
         if project is not None:
             body["project"] = project
+        if workspace_id is not None:
+            body["workspace_id"] = workspace_id
         if metadata is not None:
             body["metadata"] = metadata
         if task_ref is not None:

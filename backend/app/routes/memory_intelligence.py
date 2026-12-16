@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.models.memory_relationship import RELATIONSHIP_TYPES
 from app.security import Principal, effective_agent_id, get_principal, require_admin
-from app.services import consolidation_service, memory_service, relationship_service
+from app.services import consolidation_service, memory_service, relationship_service, workspace_service
 from app.services.consolidation_service import ConsolidationNotFoundError
 from app.services.relationship_service import RelationshipNotFoundError
 
@@ -46,6 +46,8 @@ def _actor(principal: Principal, supplied_agent_id: str | None) -> tuple[str | N
     agent_id = effective_agent_id(principal, supplied_agent_id)
     if principal.is_agent:
         return agent_id, "agent", agent_id
+    if principal.is_human:
+        return agent_id, "human", principal.human.name if principal.human else "human"
     if principal.is_admin:
         return agent_id, "admin", principal.username or "admin"
     return agent_id, "system", "system"
@@ -55,6 +57,10 @@ def _check_memory_access(principal: Principal, db: Session, memory_id: int) -> o
     record = memory_service.resolve_memory(db, memory_id, include_deleted=True)
     if record is None:
         raise HTTPException(status_code=404, detail="Memory not found.")
+    if record.deleted_at is None and not workspace_service.can_access_memory(
+        db, record, principal=principal, permission="knowledge.read"
+    ):
+        raise HTTPException(status_code=403, detail="Not authorized to access this memory.")
     return record
 
 

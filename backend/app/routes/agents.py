@@ -1,16 +1,22 @@
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.security import Principal, get_principal, require_admin
+from app.models.workspace import MembershipRole
+from app.security import Principal, get_principal, require_admin, require_human
+from app.services import workspace_service
 from app.services.agent_service import (
     create_agent,
     deactivate_agent,
     get_agent,
     get_agent_labels,
+    get_agent_record,
     issue_api_key,
     list_agents,
+    list_agents_for_principal,
     revoke_api_key,
     rotate_api_key,
     update_agent,
@@ -23,12 +29,30 @@ class AgentCreate(BaseModel):
     agent_id: str = Field(min_length=1, max_length=100, pattern="^[a-zA-Z0-9_-]+$")
     name: str = Field(min_length=1, max_length=200)
     type: str = Field(min_length=1, max_length=50)
+    platform: str = Field(default="custom", max_length=50)
+    owner_human_user_id: str | None = Field(default=None, max_length=100)
     description: str = Field(default="", max_length=1000)
+
+
+class MyAgentConnect(BaseModel):
+    agent_id: str | None = Field(default=None, min_length=1, max_length=100, pattern="^[a-zA-Z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=200)
+    platform: str = Field(default="chatgpt", max_length=50)
+    type: str = Field(default="ai", max_length=50)
+    description: str = Field(default="", max_length=1000)
+    workspace_ids: list[int] = Field(default_factory=list)
+
+
+class AgentWorkspaceAttach(BaseModel):
+    workspace_id: int
+    role: str = Field(default="member", pattern="^(admin|member|viewer)$")
 
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     type: str | None = Field(default=None, min_length=1, max_length=50)
+    platform: str | None = Field(default=None, min_length=1, max_length=50)
+    owner_human_user_id: str | None = Field(default=None, max_length=100)
     description: str | None = Field(default=None, max_length=1000)
     active: bool | None = None
 
@@ -46,6 +70,8 @@ def register_agent(
             name=data.name,
             agent_type=data.type,
             description=data.description,
+            platform=data.platform,
+            owner_human_user_id=data.owner_human_user_id,
         )
         issued = issue_api_key(db, data.agent_id)
         return {
@@ -71,6 +97,143 @@ def list_all(
         "agents": agents,
         "total": len(agents),
     }
+
+
+@router.get("/connected")
+def list_connected(
+    active_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    """List agents visible to the authenticated user, agent, or administrator."""
+    agents = list_agents_for_principal(db, principal, active_only=active_only)
+    return {"agents": agents, "total": len(agents)}
+
+
+@router.post("/my")
+def connect_my_agent(
+    data: MyAgentConnect,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_human),
+):
+    """Allow an authenticated human user to connect their own AI agent
+    (ChatGPT, Claude, Antigravity, etc.), associate workspace access, and
+    receive a one-time API key."""
+    human_user_id = principal.human_user_id
+    slug = (data.platform or "agent").strip().lower().replace(" ", "-")[:24]
+    agent_id = data.agent_id or f"{slug}-{secrets.token_hex(4)}"
+
+    # Verify the user has knowledge.create permission in each requested workspace
+    for ws_id in data.workspace_ids:
+        try:
+            workspace_service.require_workspace_access(
+                db, ws_id, human_user_id=human_user_id, permission="knowledge.create"
+            )
+        except workspace_service.WorkspacePermissionError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Cannot grant workspace {ws_id} access: {exc}",
+            ) from exc
+
+    try:
+        agent = create_agent(
+            db,
+            agent_id=agent_id,
+            name=data.name,
+            agent_type=data.type,
+            description=data.description,
+            platform=data.platform,
+            owner_human_user_id=human_user_id,
+        )
+        issued = issue_api_key(db, agent_id)
+        for ws_id in data.workspace_ids:
+            try:
+                workspace_service.attach_owned_agent(
+                    db,
+                    ws_id,
+                    owner_human_user_id=human_user_id,
+                    agent_id=agent_id,
+                    role=MembershipRole.MEMBER,
+                )
+            except ValueError:
+                pass
+        updated = get_agent(db, agent_id) or (issued[0] if issued else agent)
+        return {
+            "status": "connected",
+            "agent": updated,
+            "api_key": issued[1] if issued else None,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _require_owned_agent(db: Session, principal: Principal, agent_id: str) -> None:
+    record = get_agent_record(db, agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if principal.can_administer:
+        return
+    if principal.is_human and record.owner_human_user_id == principal.human_user_id:
+        return
+    raise HTTPException(status_code=403, detail="Only the owning user or an administrator may manage this agent.")
+
+
+@router.post("/my/{agent_id}/rotate-api-key")
+def rotate_my_key(
+    agent_id: str,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_human),
+):
+    _require_owned_agent(db, principal, agent_id)
+    issued = rotate_api_key(db, agent_id)
+    if issued is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {
+        "status": "rotated",
+        "agent": get_agent(db, agent_id) or issued[0],
+        "api_key": issued[1],
+    }
+
+
+@router.post("/my/{agent_id}/revoke-api-key")
+def revoke_my_key(
+    agent_id: str,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_human),
+):
+    _require_owned_agent(db, principal, agent_id)
+    agent = revoke_api_key(db, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {"status": "revoked", "agent": get_agent(db, agent_id) or agent}
+
+
+@router.post("/my/{agent_id}/workspaces")
+def attach_my_agent_workspace(
+    agent_id: str,
+    data: AgentWorkspaceAttach,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_human),
+):
+    _require_owned_agent(db, principal, agent_id)
+    role_map = {
+        "admin": MembershipRole.ADMIN,
+        "member": MembershipRole.MEMBER,
+        "viewer": MembershipRole.VIEWER,
+    }
+    try:
+        workspace_service.attach_owned_agent(
+            db,
+            data.workspace_id,
+            owner_human_user_id=principal.human_user_id,
+            agent_id=agent_id,
+            role=role_map[data.role],
+        )
+    except workspace_service.WorkspacePermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "attached", "agent": get_agent(db, agent_id)}
 
 
 def _require_self_or_admin(principal: Principal, agent_id: str) -> None:

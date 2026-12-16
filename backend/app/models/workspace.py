@@ -79,6 +79,35 @@ class WorkspaceMembership(Base):
         return f"<WorkspaceMembership workspace_id={self.workspace_id} {identity} role={self.role}>"
 
 
+class WorkspaceInvite(Base):
+    __tablename__ = "workspace_invites"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    invite_id: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    workspace_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invited_human_user_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("human_users.user_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invited_by_user_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("human_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(
+        SQLEnum(MembershipRole), nullable=False, default=MembershipRole.MEMBER
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    workspace = relationship("Workspace")
+    invited_user = relationship("HumanUser", foreign_keys=[invited_human_user_id])
+    invited_by = relationship("HumanUser", foreign_keys=[invited_by_user_id])
+
+    def __repr__(self) -> str:
+        return f"<WorkspaceInvite invite_id={self.invite_id!r} status={self.status!r}>"
+
+
 # Permission matrix for workspace roles
 #
 # Owner:   Full control, manage members/admins, archive workspace

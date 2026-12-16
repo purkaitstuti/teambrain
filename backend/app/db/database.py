@@ -8,6 +8,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT_DIR / ".env")
 
 NOT_CONFIGURED_MESSAGE = (
@@ -33,6 +34,9 @@ def get_database_url() -> str | None:
         url = "postgresql+psycopg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://"):
         url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    elif url.startswith("sqlite:///./"):
+        rel_path = url[len("sqlite:///./"):]
+        url = f"sqlite:///{(BACKEND_DIR / rel_path).as_posix()}"
     return url
 
 

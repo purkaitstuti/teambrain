@@ -5,7 +5,9 @@ from app.models.agent_task import AgentTask
 from app.models.consolidation import Consolidation
 from app.models.discussion import DiscussionAuthorKind, DiscussionMessage
 from app.models.human_user import HumanUser, HumanSession
+from app.models.oauth_identity import OAuthIdentity
 from app.models.integration_record import IntegrationRecord
+from app.models.mcp_oauth import McpOAuthCode, McpOAuthToken
 from app.models.memory import Memory
 from app.models.memory_history import MemoryHistory
 from app.models.memory_relationship import MemoryRelationship
@@ -13,6 +15,7 @@ from app.models.notification import ActivityEvent, Notification, NotificationTyp
 from app.models.workspace import (
     MembershipRole,
     Workspace,
+    WorkspaceInvite,
     WorkspaceMembership,
     WorkspaceStatus,
     has_permission,
@@ -38,13 +41,17 @@ __all__ = [
     "DiscussionMessage",
     "HumanUser",
     "HumanSession",
+    "OAuthIdentity",
     "IntegrationRecord",
+    "McpOAuthCode",
+    "McpOAuthToken",
     "Memory",
     "MemoryHistory",
     "MemoryRelationship",
     "Notification",
     "NotificationType",
     "Workspace",
+    "WorkspaceInvite",
     "WorkspaceMembership",
     "WorkspaceStatus",
     "MembershipRole",

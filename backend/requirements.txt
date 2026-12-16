@@ -2,8 +2,10 @@ fastapi
 uvicorn[standard]
 python-dotenv
 httpx
-pydantic
+pydantic[email]
 geniffy==0.7.0
 SQLAlchemy>=2.0
 alembic
 psycopg[binary]
+cryptography==51.0.1
+PyJWT==2.15.1

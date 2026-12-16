@@ -42,6 +42,7 @@ class AgentContextRequest(BaseModel):
     agent_id: str = Field(min_length=1, max_length=100)
     task: str = Field(min_length=1, max_length=2000)
     project: str | None = Field(default=None, max_length=200)
+    workspace_id: int | None = None
     metadata: dict | None = None
     limit: int = Field(default=5, ge=1, le=50)
 
@@ -66,6 +67,7 @@ class KnowledgeCreate(BaseModel):
     derived_from_memory_ids: list[int] | None = None
     depends_on_memory_ids: list[int] | None = None
     workspace_id: int | None = None
+    visibility: str = Field(default="shared", pattern="^(shared|private)$")
 
     @field_validator("content")
     @classmethod
@@ -73,6 +75,22 @@ class KnowledgeCreate(BaseModel):
         if not value.strip():
             raise ValueError("content must not be empty")
         return value
+
+
+def _check_workspace_perm(db: Session, principal: Principal, workspace_id: int | None, permission: str) -> None:
+    if workspace_id is None:
+        return
+    try:
+        if principal.is_agent:
+            workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission=permission)
+        elif principal.is_human:
+            workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission=permission)
+        elif principal.can_administer:
+            return
+        else:
+            raise HTTPException(status_code=403, detail="Workspace access requires human, agent, or admin authentication.")
+    except workspace_service.WorkspacePermissionError:
+        raise HTTPException(status_code=403, detail="Insufficient workspace permissions.")
 
 
 @router.post("/context")
@@ -84,9 +102,14 @@ def agent_context(
     """Pre-task context: validate agent, retrieve shared semantic context
     (all agents) plus the attributed memories it came from."""
     agent_id = effective_agent_id(principal, data.agent_id)
+    _check_workspace_perm(db, principal, data.workspace_id, "knowledge.read")
     try:
-        context = memory_service.get_context(db, data.task, agent_id, limit=data.limit)
-        memories = memory_service.search_memories(db, data.task, data.limit, agent_id)
+        context = memory_service.get_context(
+            db, data.task, agent_id, limit=data.limit, workspace_id=data.workspace_id, principal=principal
+        )
+        memories = memory_service.search_memories(
+            db, data.task, data.limit, agent_id, workspace_id=data.workspace_id, principal=principal
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
@@ -147,20 +170,11 @@ def save_knowledge(
     permission in that workspace.
     """
     agent_id = effective_agent_id(principal, data.agent_id)
-    
+    human_user_id = principal.human.user_id if principal.is_human else None
+
     # Handle workspace
     workspace_id = data.workspace_id
-    if workspace_id is not None:
-        try:
-            if principal.is_agent:
-                workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.create")
-            elif principal.is_admin:
-                # Admins can create in any workspace they specify
-                pass
-            else:
-                raise HTTPException(status_code=403, detail="Workspace access requires agent or admin authentication.")
-        except workspace_service.WorkspacePermissionError:
-            raise HTTPException(status_code=403, detail="Insufficient workspace permissions.")
+    _check_workspace_perm(db, principal, workspace_id, "knowledge.create")
 
     _idem_payload = data.model_dump()
     if idempotency_key:
@@ -173,6 +187,10 @@ def save_knowledge(
             return _stored
 
     metadata = dict(data.metadata or {})
+    if data.visibility == "private":
+        metadata["visibility"] = "private"
+    else:
+        metadata.setdefault("visibility", "shared")
     if data.task_ref and "task_ref" not in metadata:
         metadata["task_ref"] = data.task_ref
     kind = None
@@ -188,7 +206,9 @@ def save_knowledge(
         related_memories: list = []
         similarity = None
         if not data.allow_duplicate:
-            check = memory_service.check_duplicate(db, data.content, data.title, agent_id)
+            check = memory_service.check_duplicate(
+                db, data.content, data.title, agent_id, workspace_id=workspace_id, principal=principal
+            )
             duplicate_check = check["outcome"]
             if check["outcome"] == "duplicate":
                 existing = check["existing"]
@@ -209,7 +229,14 @@ def save_knowledge(
             related_memories = check["related"]
             similarity = check["metrics"]
         memory = memory_service.create_memory(
-            db, data.content, data.title, agent_id, kind=kind, metadata=metadata, workspace_id=workspace_id
+            db,
+            data.content,
+            data.title,
+            agent_id,
+            kind=kind,
+            metadata=metadata,
+            human_user_id=human_user_id,
+            workspace_id=workspace_id,
         )
         # Task 6: explicit lifecycle declarations + best-effort analysis.
         # Optional intelligence never fails an otherwise saved submission.
@@ -284,18 +311,27 @@ def agent_search(
     query: str = Query(min_length=1, max_length=2000),
     agent_id: str = Query(min_length=1, max_length=100),
     limit: int = Query(default=5, ge=1, le=50),
+    workspace_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
     """Memory lookup independent of the pre-task workflow. The requesting
-    agent must be registered; results span all agents and keep each
+    agent must be registered; results span all authorized agents and keep each
     memory's original author attribution."""
     requesting_agent_id = effective_agent_id(principal, agent_id)
+    _check_workspace_perm(db, principal, workspace_id, "knowledge.read")
     try:
-        results = memory_service.search_memories(db, query, limit, requesting_agent_id)
+        results = memory_service.search_memories(
+            db, query, limit, requesting_agent_id, workspace_id=workspace_id, principal=principal
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         print("GENIFFY SEARCH ERROR:", type(error).__name__)
         raise HTTPException(status_code=502, detail="Geniffy search failed.") from error
-    return {"agent_id": requesting_agent_id, "query": query, "results": results}
+    return {
+        "agent_id": requesting_agent_id,
+        "workspace_id": workspace_id,
+        "query": query,
+        "results": results,
+    }
