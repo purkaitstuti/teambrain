@@ -796,9 +796,12 @@ export async function recordCollaborationUsage(runId, body) {
 // are stored as regular Memory records; decisions use kind="decision").
 export async function fetchSharedProjectMemories(workspaceId, params = {}) {
   const searchParams = new URLSearchParams();
-  params.set("limit", String(params.limit ?? 50));
-  params.set("cursor", String(params.cursor ?? 0));
-  if (params.workspace_id !== undefined && params.workspace_id !== null) searchParams.set("workspace_id", String(params.workspace_id));
+  searchParams.set("limit", String(params.limit ?? 50));
+  searchParams.set("cursor", String(params.cursor ?? 0));
+  const resolvedWorkspaceId = workspaceId ?? params.workspace_id;
+  if (resolvedWorkspaceId !== undefined && resolvedWorkspaceId !== null) {
+    searchParams.set("workspace_id", String(resolvedWorkspaceId));
+  }
   if (params.kind) searchParams.set("kind", params.kind);
   if (params.agentId) searchParams.set("agent_id", params.agentId);
   const data = await request(`/api/memories/?${searchParams.toString()}`);
@@ -807,12 +810,17 @@ export async function fetchSharedProjectMemories(workspaceId, params = {}) {
 
 export async function fetchProjectDecisions(workspaceId, params = {}) {
   const searchParams = new URLSearchParams();
-  params.set("limit", String(params.limit ?? 50));
-  params.set("cursor", String(params.cursor ?? 0));
-  if (params.workspace_id !== undefined && params.workspace_id !== null) searchParams.set("workspace_id", String(params.workspace_id));
-  searchParams.set("kind", "decision");
+  searchParams.set("limit", String(params.limit ?? 50));
+  searchParams.set("cursor", String(params.cursor ?? 0));
+  const resolvedWorkspaceId = workspaceId ?? params.workspace_id;
+  if (resolvedWorkspaceId !== undefined && resolvedWorkspaceId !== null) {
+    searchParams.set("workspace_id", String(resolvedWorkspaceId));
+  }
   const data = await request(`/api/memories/?${searchParams.toString()}`);
-  return data.memories || [];
+  const memories = Array.isArray(data.memories) ? data.memories : [];
+  return memories.filter(
+    (m) => m.kind === "decision" || m.metadata?.created_via === "decision"
+  );
 }
 
 // -- reliability / diagnostics (Task 8, administrator only) ----------------

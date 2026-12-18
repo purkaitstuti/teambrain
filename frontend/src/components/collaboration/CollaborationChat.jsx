@@ -22,7 +22,6 @@ export default function CollaborationChat({
   const [isSending, setIsSending] = useState(false);
   const [localError, setLocalError] = useState(null);
   const messagesEndRef = useRef(null);
-  const [showOlder, setShowOlder] = useState(false);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -38,7 +37,7 @@ export default function CollaborationChat({
     setLocalError(null);
     setIsSending(true);
     try {
-      await onSendMessage();
+      await onSendMessage(e);
     } catch (err) {
       setLocalError(err.message || "Failed to send message.");
     } finally {
@@ -47,7 +46,6 @@ export default function CollaborationChat({
   };
 
   const handleLoadMore = async () => {
-    setShowOlder(true);
     if (onLoadMoreMessages) await onLoadMoreMessages();
   };
 
@@ -63,10 +61,17 @@ export default function CollaborationChat({
     { value: "task_assignment", label: "Task Assignment" },
   ];
 
+  const agentMembers = (workspace?.members || []).filter(
+    (m) => m.identity && m.identity.kind === "agent" && m.identity.agent_id
+  );
   const recipientOptions = [
     { value: "", label: "Broadcast to workspace" },
-    { value: "chatgpt-phase2", label: "ChatGPT" },
-    { value: "claude-phase2", label: "Claude" },
+    ...agentMembers.map((m) => ({
+      value: m.identity.agent_id,
+      label: m.identity.name
+        ? `${m.identity.name} (${m.identity.platform || m.identity.agent_id})`
+        : m.identity.agent_id,
+    })),
   ];
 
   if (busy) {
@@ -114,10 +119,10 @@ export default function CollaborationChat({
         {messages.map((msg) => (
           <CollaborationMessage key={msg.id} message={msg} />
         ))}
-        {showOlder && messages.length > 0 && offset < total && (
+        {messages.length > 0 && messages.length < total && (
           <button
             type="button"
-            className="load-more-btn"
+            className="load-more-btn secondary"
             onClick={handleLoadMore}
             disabled={busy}
           >
@@ -132,7 +137,7 @@ export default function CollaborationChat({
             )}
           </button>
         )}
-        {messages.length > 0 && offset >= total && (
+        {messages.length > 0 && messages.length >= total && (
           <p className="muted">No more messages.</p>
         )}
       </div>

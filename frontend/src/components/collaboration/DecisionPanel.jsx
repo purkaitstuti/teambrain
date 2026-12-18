@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Loader2, AlertCircle, RefreshCw, Save, Bot, UserCheck, Clock, Lock, Activity } from "lucide-react";
+import { Loader2, AlertCircle, RefreshCw, Save, Bot, UserCheck, Clock, Lock, Activity, X } from "lucide-react";
 import { formatTimestamp } from "./formatTimestamp";
 
 export default function DecisionPanel({

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Search, Filter, Loader2, AlertCircle, RefreshCw, Save, Lock, Bot, UserCheck, Tag } from "lucide-react";
+import { Search, Filter, Loader2, AlertCircle, RefreshCw, Save, Lock, Bot, UserCheck, Tag, X } from "lucide-react";
 import { formatTimestamp } from "./formatTimestamp";
 
 export default function SharedMemories({
@@ -89,7 +89,7 @@ export default function SharedMemories({
             <option value="">All categories</option>
             {categories.map((cat) => (
               <option key={cat} value={cat}>
-                <Tag size={12} /> {cat}
+                {cat}
               </option>
             ))}
           </select>
@@ -160,7 +160,7 @@ export default function SharedMemories({
 
       {filtered.length === 0 && !busy && !error && (
         <div className="empty-state">
-          <p>No shared memories match your filters.</p>
+          <p>{memories.length === 0 ? "No shared memories in this workspace yet." : "No shared memories match your filters."}</p>
           <p className="muted">
             Use "Save Memory" above to explicitly save a collaboration insight as
             shared project memory.

@@ -777,6 +777,9 @@ function App() {
   const [workspaceInvite, setWorkspaceInvite] = useState({ humanUserId: "", agentId: "", role: "member" });
 
   // AI Collaboration state
+  const [collabProjects, setCollabProjects] = useState([]);
+  const [collabProjectsLoading, setCollabProjectsLoading] = useState(false);
+  const [collabMembers, setCollabMembers] = useState([]);
   const [collabBusy, setCollabBusy] = useState(false);
   const [collabError, setCollabError] = useState(null);
   const [collabMessages, setCollabMessages] = useState([]);
@@ -871,6 +874,15 @@ function App() {
     setHumanUser(null);
     setWorkspaces([]);
     setSelectedWorkspace(null);
+    setCollabProjects([]);
+    setCollabMembers([]);
+    setCollabMessages([]);
+    setCollabMessagesTotal(0);
+    setCollabMessagesOffset(0);
+    setCollabHandoffs([]);
+    setCollabMemories([]);
+    setCollabDecisions([]);
+    setCollabError(null);
     setMyInvites([]);
     setSharedProjectId("");
     setProjectMembers([]);
@@ -946,8 +958,11 @@ function App() {
       loadWorkspaceNotifications(selectedWorkspace.workspace_id);
       loadWorkspaceActivity(selectedWorkspace.workspace_id);
     }
-    if (view === "ai-collaboration" && selectedWorkspace) {
-      loadCollaborationData(selectedWorkspace);
+    if (view === "ai-collaboration") {
+      loadCollaborationProjects();
+      if (selectedWorkspace) {
+        loadCollaborationData(selectedWorkspace);
+      }
     }
     document.querySelector(".main")?.scrollTo({ top: 0 });
   };
@@ -1356,7 +1371,10 @@ function App() {
       case "ai-collaboration":
         return (
           <CollaborationDashboard
-            workspace={selectedWorkspace}
+            workspace={{
+              ...selectedWorkspace,
+              members: collabMembers,
+            }}
             messages={collabMessages}
             messagesTotal={collabMessagesTotal}
             messagesOffset={collabMessagesOffset}
@@ -1656,30 +1674,98 @@ function App() {
 
   // AI Collaboration loading functions
 
+  const loadCollaborationProjects = async () => {
+    setCollabProjectsLoading(true);
+    try {
+      const projects = await fetchCollaborationProjects();
+      const normalized = projects.map((p) => ({
+        ...p,
+        user_role: p.user_role || p.role,
+      }));
+      setCollabProjects(normalized);
+      return normalized;
+    } catch {
+      setCollabProjects([]);
+      return [];
+    } finally {
+      setCollabProjectsLoading(false);
+    }
+  };
+
+  const handleSelectCollaborationWorkspace = async (workspace) => {
+    setSelectedWorkspace(workspace);
+    setCollabMembers([]);
+    setCollabMessages([]);
+    setCollabMessagesTotal(0);
+    setCollabMessagesOffset(0);
+    setCollabHandoffs([]);
+    setCollabMemories([]);
+    setCollabDecisions([]);
+    await loadCollaborationData(workspace);
+  };
+
   const loadCollaborationData = async (workspace) => {
+    if (!workspace?.workspace_id) return;
+    setCollabBusy(true);
     setCollabError(null);
     try {
-      const [ctx, messages, handoffs, memories, decisions] = await Promise.all([
-        fetchCollaborationContext(workspace.workspace_id).catch(() => null),
-        fetchCollaborationMessages(workspace.workspace_id, { limit: 50 }).catch(() => null),
-        fetchCollaborationHandoffs({ workspace_id: workspace.id }).catch(() => null),
-        fetchSharedProjectMemories(workspace.id, { limit: 20 }).catch(() => null),
-        fetchProjectDecisions(workspace.id, { limit: 20 }).catch(() => null),
+      const [ctxRes, messagesRes, handoffsRes, memoriesRes, decisionsRes] = await Promise.allSettled([
+        fetchCollaborationContext(workspace.workspace_id),
+        fetchCollaborationMessages(workspace.workspace_id, { limit: 50 }),
+        // /api/collaboration/handoffs requires agent auth (returns 403 for humans);
+        // open handoffs for human users come from /context.
+        fetchCollaborationHandoffs({ workspace_id: workspace.id }),
+        fetchSharedProjectMemories(workspace.id, { limit: 20 }),
+        fetchProjectDecisions(workspace.id, { limit: 50 }),
       ]);
 
+      const ctx = ctxRes.status === "fulfilled" ? ctxRes.value : null;
+      const messages = messagesRes.status === "fulfilled" ? messagesRes.value : null;
+      const handoffs = handoffsRes.status === "fulfilled" ? handoffsRes.value : null;
+      const memories = memoriesRes.status === "fulfilled" ? memoriesRes.value : null;
+      const decisions = decisionsRes.status === "fulfilled" ? decisionsRes.value : null;
+
       if (ctx) {
-        // Context is used by the dashboard; individual components fetch their own data
+        setCollabMembers(Array.isArray(ctx.members) ? ctx.members : []);
+      } else {
+        setCollabMembers([]);
       }
+
       if (messages) {
         setCollabMessages(messages.messages || []);
         setCollabMessagesTotal(messages.total || 0);
         setCollabMessagesOffset(messages.offset || 0);
+      } else if (ctx?.recent_messages) {
+        setCollabMessages(ctx.recent_messages);
+        setCollabMessagesTotal(ctx.recent_messages.length);
+        setCollabMessagesOffset(0);
+      } else {
+        setCollabMessages([]);
+        setCollabMessagesTotal(0);
+        setCollabMessagesOffset(0);
       }
-      if (handoffs) setCollabHandoffs(handoffs);
-      if (memories) setCollabMemories(memories);
-      if (decisions) setCollabDecisions(decisions);
+
+      if (Array.isArray(handoffs)) {
+        setCollabHandoffs(handoffs);
+      } else if (Array.isArray(ctx?.open_handoffs)) {
+        setCollabHandoffs(ctx.open_handoffs);
+      } else {
+        setCollabHandoffs([]);
+      }
+
+      setCollabMemories(Array.isArray(memories) ? memories : []);
+      setCollabDecisions(Array.isArray(decisions) ? decisions : []);
+
+      const criticalFailure = [ctxRes, messagesRes, memoriesRes, decisionsRes].find(
+        (r) => r.status === "rejected"
+      );
+      if (criticalFailure) {
+        setCollabError(criticalFailure.reason?.message || "Failed to load collaboration data.");
+      }
     } catch (err) {
       setCollabError(err.message || "Failed to load collaboration data.");
+    } finally {
+      setCollabBusy(false);
     }
   };
 
@@ -1699,7 +1785,7 @@ function App() {
   };
 
   const handleSendCollabMessage = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
     if (!selectedWorkspace) return;
     if (!collabNewMessage.trim()) return;
 
@@ -3404,6 +3490,147 @@ function App() {
             </div>
           </section>
         )}
+
+        {/* AI Collaboration view (with workspace selection when none is selected) */}
+        {activeNav === "ai-collaboration" && (() => {
+          const availableProjects = collabProjects.length > 0 ? collabProjects : workspaces;
+          if (!selectedWorkspace) {
+            return (
+              <section className="workspaces-section" id="ai-collaboration">
+                <div className="section-header">
+                  <div>
+                    <h2>Select a Project for AI Collaboration</h2>
+                    <p className="muted">
+                      Choose a workspace to view AI participants, shared conversations, handoffs, memories, and decisions.
+                    </p>
+                  </div>
+                  <div className="workspace-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={loadCollaborationProjects}
+                      disabled={collabProjectsLoading}
+                    >
+                      <RefreshCw size={16} className={collabProjectsLoading ? "spin" : ""} /> Refresh
+                    </button>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => { setProjectCreatedBanner(null); setShowWorkspaceCreate(true); }}
+                    >
+                      <Plus size={16} /> Create Project
+                    </button>
+                  </div>
+                </div>
+
+                {collabProjectsLoading && availableProjects.length === 0 ? (
+                  <div className="loading">
+                    <Loader2 size={20} className="spin" /> Loading projects&hellip;
+                  </div>
+                ) : availableProjects.length === 0 ? (
+                  <div className="empty-state">
+                    <MessageSquare size={32} />
+                    <p>No projects available yet. Create a project or accept a workspace invite to collaborate with AI agents.</p>
+                    <button type="button" className="secondary" onClick={() => handleNav("workspaces")}>
+                      Go to Projects
+                    </button>
+                  </div>
+                ) : (
+                  <div className="workspaces-grid">
+                    {availableProjects.map((ws) => (
+                      <article
+                        key={ws.workspace_id}
+                        className="workspace-card"
+                        onClick={() => handleSelectCollaborationWorkspace(ws)}
+                      >
+                        <div className="workspace-card-header">
+                          <h3>{ws.name}</h3>
+                          <span className="workspace-status">ID: {ws.id} · {ws.status}</span>
+                        </div>
+                        <p className="workspace-desc">{ws.description || "Shared AI project"}</p>
+                        <div className="workspace-meta">
+                          <span>Your role: {ws.user_role || ws.role || "member"}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary workspace-enter"
+                          onClick={(e) => { e.stopPropagation(); handleSelectCollaborationWorkspace(ws); }}
+                        >
+                          Open AI Collaboration
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          }
+
+          return (
+            <div className="collab-view-wrapper" id="ai-collaboration">
+              <div className="collab-workspace-bar">
+                <div className="collab-workspace-select">
+                  <label htmlFor="collab-workspace-picker">Project Workspace:</label>
+                  <select
+                    id="collab-workspace-picker"
+                    value={selectedWorkspace.workspace_id}
+                    onChange={(e) => {
+                      const next = availableProjects.find((w) => w.workspace_id === e.target.value);
+                      if (next) handleSelectCollaborationWorkspace(next);
+                    }}
+                  >
+                    {!availableProjects.some((w) => w.workspace_id === selectedWorkspace.workspace_id) && (
+                      <option value={selectedWorkspace.workspace_id}>{selectedWorkspace.name}</option>
+                    )}
+                    {availableProjects.map((ws) => (
+                      <option key={ws.workspace_id} value={ws.workspace_id}>
+                        {ws.name} (ID: {ws.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setSelectedWorkspace(null)}
+                >
+                  <Users size={15} /> All Projects
+                </button>
+              </div>
+              <CollaborationDashboard
+                workspace={{
+                  ...selectedWorkspace,
+                  members: collabMembers,
+                }}
+                messages={collabMessages}
+                messagesTotal={collabMessagesTotal}
+                messagesOffset={collabMessagesOffset}
+                handoffs={collabHandoffs}
+                memories={collabMemories}
+                decisions={collabDecisions}
+                error={collabError}
+                busy={collabBusy}
+                newMessage={collabNewMessage}
+                recipient={collabRecipient}
+                messageType={collabMessageType}
+                newHandoff={collabNewHandoff}
+                sending={collabSending}
+                creatingHandoff={collabCreatingHandoff}
+                onSetNewMessage={setCollabNewMessage}
+                onSetRecipient={setCollabRecipient}
+                onSetMessageType={setCollabMessageType}
+                onSetNewHandoff={setCollabNewHandoff}
+                onSendMessage={handleSendCollabMessage}
+                onCreateHandoff={handleCreateCollabHandoff}
+                onUpdateHandoff={handleUpdateCollabHandoff}
+                onSaveMemory={handleSaveCollabMemory}
+                onRecordDecision={handleRecordCollabDecision}
+                onLoadMoreMessages={loadMoreCollaborationMessages}
+                onRefresh={() => loadCollaborationData(selectedWorkspace)}
+              />
+            </div>
+          );
+        })()}
 
         {/* Projects List (single place to create projects) */}
         {activeNav === "workspaces" && (
