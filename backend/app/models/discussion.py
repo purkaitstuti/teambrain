@@ -18,6 +18,22 @@ class DiscussionAuthorKind(str, Enum):
     AGENT = "agent"
 
 
+class MessageType(str, Enum):
+    MESSAGE = "message"
+    HANDOFF_REQUEST = "handoff_request"
+    TASK_ASSIGNMENT = "task_assignment"
+    REVIEW_REQUEST = "review_request"
+    REVIEW_RESPONSE = "review_response"
+    DECISION_PROPOSAL = "decision_proposal"
+    DECISION_UPDATE = "decision_update"
+
+
+class DeliveryStatus(str, Enum):
+    SENT = "sent"
+    DELIVERED = "delivered"
+    READ = "read"
+
+
 class DiscussionMessage(Base):
     __tablename__ = "discussion_messages"
 
@@ -37,7 +53,16 @@ class DiscussionMessage(Base):
     author_agent_id: Mapped[str | None] = mapped_column(
         String(100), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=True, index=True
     )
+    # Recipient (for direct AI-to-AI or AI-to-human messages; None = broadcast to workspace)
+    recipient_agent_id: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("agents.agent_id", ondelete="CASCADE"), nullable=True, index=True
+    )
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Message type for collaboration workflows
+    message_type: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True, default="message")
+    # Delivery tracking
+    delivery_status: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True, default="sent")
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Optional references
     referenced_memory_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("memories.id", ondelete="SET NULL"), nullable=True, index=True
@@ -58,6 +83,7 @@ class DiscussionMessage(Base):
     thread = relationship("DiscussionMessage", remote_side=[id], backref="replies")
     author_human = relationship("HumanUser", foreign_keys=[author_human_user_id])
     author_agent = relationship("Agent", foreign_keys=[author_agent_id])
+    recipient_agent = relationship("Agent", foreign_keys=[recipient_agent_id])
     referenced_memory = relationship("Memory", foreign_keys=[referenced_memory_id])
     referenced_task = relationship("WorkspaceTask", foreign_keys=[referenced_task_id])
 

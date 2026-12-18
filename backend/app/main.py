@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import check_database, get_db
 from app.observability import get_correlation_id, log_event, new_correlation_id, set_correlation_id, setup_logging
+from app.routes.collaboration import router as collaboration_router
 from app.routes.admin import router as admin_router
 from app.routes.agent_integration import router as agent_integration_router
 from app.routes.agent_tasks import router as agent_tasks_router
@@ -21,9 +22,11 @@ from app.routes.workspaces import router as workspaces_router
 from app.routes.workspace_tasks import router as workspace_tasks_router
 from app.routes.discussions import router as discussions_router
 from app.routes.notifications import router as notifications_router
+from app.routes.orchestration import router as orchestration_router
 from app.mcp_server import router as mcp_router
 from app.mcp_oauth import router as mcp_oauth_router
 from app.security import Principal, admin_configured, auth_mode, require_admin, unauthenticated_dev_enabled
+from app.services.workspace_service import WorkspaceNotFoundError, WorkspacePermissionError
 
 setup_logging()
 
@@ -65,7 +68,6 @@ class CorrelationIdMiddleware:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    setup_logging()
     worker_task = None
     if os.getenv("TEAMBRAIN_DISABLE_JOB_WORKER", "") != "1":
         from app.services.job_service import run_worker_loop
@@ -90,6 +92,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+@app.exception_handler(WorkspaceNotFoundError)
+async def workspace_not_found_handler(request, exc: WorkspaceNotFoundError):
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(WorkspacePermissionError)
+async def workspace_permission_handler(request, exc: WorkspacePermissionError):
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
+
 app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -104,12 +116,14 @@ app.include_router(agents_router)
 app.include_router(agent_integration_router)
 app.include_router(agent_tasks_router)
 app.include_router(memory_intelligence_router)
+app.include_router(collaboration_router)
 app.include_router(admin_router)
 app.include_router(human_auth_router)
 app.include_router(workspaces_router)
 app.include_router(workspace_tasks_router)
 app.include_router(discussions_router)
 app.include_router(notifications_router)
+app.include_router(orchestration_router)
 app.include_router(reliability_router)
 app.include_router(mcp_router)
 app.include_router(mcp_oauth_router)

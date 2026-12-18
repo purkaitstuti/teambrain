@@ -9,6 +9,25 @@ This guide describes the standardized interface for external agents. It does
 not depend on any particular AI framework or provider: plain HTTP (or the
 included Python SDK) is enough.
 
+## Two ways to collaborate (read this first)
+
+**A. Connect your own ChatGPT/Claude account through MCP (primary).**
+Your AI client connects to TeamBrain with the built-in MCP OAuth 2.1 + PKCE
+flow and authorizes with a TeamBrain Agent API Key from Agent Activity. Your
+client then uses your own account/subscription; TeamBrain never receives or
+stores your ChatGPT/Claude password, API key, or provider session cookie. This
+path needs no OpenAI/Anthropic API keys. See the MCP OAuth section below.
+
+**B. Optional server-side orchestration (advanced, provider keys required).**
+TeamBrain can also run autonomous AI-to-AI orchestration by calling the OpenAI
+and Anthropic APIs server-side. This requires your own provider API keys,
+is billed separately by those providers, and is disabled by default
+(`AI_ORCHESTRATION_ENABLED=false`). It is optional and never required for
+normal collaboration.
+
+The rest of this guide covers the standard agent/MCP interface used by both
+models; only model B additionally consumes server-side provider credentials.
+
 ## Workflow
 
 1. **Register** the agent once and keep its `agent_id`.
@@ -29,6 +48,27 @@ included Python SDK) is enough.
   or a secret store, and never log them.
 - The Python SDK (`sdk/teambrain_client.py`) uses only the standard library
   and a configurable request timeout (default 30s).
+
+## MCP OAuth connection (BYO account via your AI client)
+
+To connect your own ChatGPT or Claude client to TeamBrain (model A above):
+
+1. In your AI client, add a custom MCP server / connector pointing at your
+   TeamBrain MCP endpoint (`/api/mcp`).
+2. The client performs OAuth 2.1 + PKCE: it dynamically registers
+   (`/api/mcp/oauth/register`), opens the consent screen
+   (`/api/mcp/oauth/authorize`), and exchanges the code for a bearer token
+   (`/api/mcp/oauth/token`).
+3. On the consent screen, paste a TeamBrain **Agent API Key**
+   (`tb_agent_...`) from **Agent Activity**. This authorizes the AI client to
+   act as that agent. TeamBrain then identifies the agent from the MCP
+   bearer token and enforces your existing workspace permissions — no
+   OpenAI/Anthropic API key is involved.
+
+Tokens are bound to the agent and its key hash; rotating/revoking the agent
+key invalidates existing MCP tokens. See `app/mcp_oauth.py` and
+`tests/test_mcp_and_isolation.py::test_mcp_oauth_discovery_pkce_and_revocation`
+for the full discovery/PKCE/revocation flow.
 
 ## Authentication
 

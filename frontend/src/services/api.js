@@ -629,6 +629,192 @@ export async function createConsolidation(title, sourceMemoryIds) {
   });
 }
 
+// -- AI collaboration (Phase 3 frontend) ------------------------------------
+
+export async function fetchCollaborationProjects() {
+  const data = await request("/api/collaboration/projects");
+  return Array.isArray(data) ? data : [];
+}
+
+export async function fetchCollaborationContext(workspaceIdStr) {
+  return request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/context`);
+}
+
+export async function fetchCollaborationMessages(workspaceIdStr, params = {}) {
+  const searchParams = new URLSearchParams();
+  if (params.thread_id !== undefined && params.thread_id !== null) searchParams.set("thread_id", String(params.thread_id));
+  if (params.limit !== undefined && params.limit !== null) searchParams.set("limit", String(params.limit));
+  if (params.offset !== undefined && params.offset !== null) searchParams.set("offset", String(params.offset));
+  if (params.recipient_agent_id) searchParams.set("recipient_agent_id", params.recipient_agent_id);
+  const data = await request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/messages?${searchParams.toString()}`);
+  return {
+    messages: Array.isArray(data.messages) ? data.messages : [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 50,
+    offset: data.offset ?? 0,
+    workspace_id: data.workspace_id,
+  };
+}
+
+export async function sendCollaborationMessage(workspaceIdStr, body) {
+  return request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/messages`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function markCollaborationMessageRead(messageId, workspaceId) {
+  const params = new URLSearchParams({ workspace_id: String(workspaceId) });
+  return request(`/api/collaboration/messages/${encodeURIComponent(messageId)}/read?${params.toString()}`, {
+    method: "POST",
+  });
+}
+
+export async function fetchCollaborationHandoffs(params = {}) {
+  const searchParams = new URLSearchParams();
+  if (params.workspace_id !== undefined && params.workspace_id !== null) searchParams.set("workspace_id", String(params.workspace_id));
+  if (params.status) searchParams.set("status", params.status);
+  const data = await request(`/api/collaboration/handoffs?${searchParams.toString()}`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function createCollaborationHandoff(workspaceIdStr, body) {
+  return request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/handoffs`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateCollaborationHandoff(handoffId, body) {
+  return request(`/api/collaboration/handoffs/${encodeURIComponent(handoffId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function saveCollaborationMemory(workspaceIdStr, body) {
+  return request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/memories`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function recordProjectDecision(workspaceIdStr, body) {
+  return request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/decisions`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+// -- AI orchestration (Phase 5 - autonomous AI-to-AI collaboration) ----------
+
+export async function startCollaborationRun(body) {
+  return request("/api/orchestration/runs", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listCollaborationRuns(params = {}) {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) searchParams.set(k, String(v));
+  });
+  const data = await request(`/api/orchestration/runs?${searchParams.toString()}`);
+  return {
+    runs: Array.isArray(data.runs) ? data.runs : [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 50,
+    offset: data.offset ?? 0,
+  };
+}
+
+export async function getCollaborationRun(runId) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}`);
+}
+
+export async function assignCollaborationTask(runId, body) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/assign`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function invokeCollaborationTask(runId, assignmentId) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/assignments/${assignmentId}/invoke`, {
+    method: "POST",
+  });
+}
+
+export async function deliverCollaborationResult(assignmentId, body) {
+  return request(`/api/orchestration/assignments/${assignmentId}/deliver`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function requestCollaborationReview(runId, body) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/review`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function advanceCollaborationStage(runId, body) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/continue`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function completeCollaborationRun(runId) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/complete`, {
+    method: "POST",
+  });
+}
+
+export async function pauseCollaborationRun(runId) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/pause`, {
+    method: "POST",
+  });
+}
+
+export async function cancelCollaborationRun(runId) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: "POST",
+  });
+}
+
+export async function recordCollaborationUsage(runId, body) {
+  return request(`/api/orchestration/runs/${encodeURIComponent(runId)}/usage`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+// Shared project memories read via existing memory API (collaboration memories
+// are stored as regular Memory records; decisions use kind="decision").
+export async function fetchSharedProjectMemories(workspaceId, params = {}) {
+  const searchParams = new URLSearchParams();
+  params.set("limit", String(params.limit ?? 50));
+  params.set("cursor", String(params.cursor ?? 0));
+  if (params.workspace_id !== undefined && params.workspace_id !== null) searchParams.set("workspace_id", String(params.workspace_id));
+  if (params.kind) searchParams.set("kind", params.kind);
+  if (params.agentId) searchParams.set("agent_id", params.agentId);
+  const data = await request(`/api/memories/?${searchParams.toString()}`);
+  return data.memories || [];
+}
+
+export async function fetchProjectDecisions(workspaceId, params = {}) {
+  const searchParams = new URLSearchParams();
+  params.set("limit", String(params.limit ?? 50));
+  params.set("cursor", String(params.cursor ?? 0));
+  if (params.workspace_id !== undefined && params.workspace_id !== null) searchParams.set("workspace_id", String(params.workspace_id));
+  searchParams.set("kind", "decision");
+  const data = await request(`/api/memories/?${searchParams.toString()}`);
+  return data.memories || [];
+}
+
 // -- reliability / diagnostics (Task 8, administrator only) ----------------
 
 export async function getReliability() {

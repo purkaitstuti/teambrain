@@ -141,6 +141,10 @@ PERMISSIONS = {
         "reviews.approve",
         "reviews.reject",
         "reviews.resolve",
+        "collaboration.read",
+        "collaboration.write",
+        "handoff.create",
+        "handoff.complete",
     },
     MembershipRole.ADMIN: {
         "workspace.settings",
@@ -165,6 +169,10 @@ PERMISSIONS = {
         "reviews.approve",
         "reviews.reject",
         "reviews.resolve",
+        "collaboration.read",
+        "collaboration.write",
+        "handoff.create",
+        "handoff.complete",
     },
     MembershipRole.MEMBER: {
         "knowledge.create",
@@ -180,13 +188,25 @@ PERMISSIONS = {
         "discussions.reply",
         "discussions.edit_own",
         "discussions.delete_own",
+        "collaboration.read",
+        "collaboration.write",
+        "handoff.create",
+        "handoff.complete",
     },
     MembershipRole.VIEWER: {
         "knowledge.read",
         "tasks.read",
         "discussions.read",
+        "collaboration.read",
     },
 }
+
+
+# Collaboration permissions added to each role in PERMISSIONS above:
+# - collaboration.read, collaboration.write, handoff.create, handoff.complete
+# OWNER and ADMIN: all collaboration permissions
+# MEMBER: read, write and handoff operations
+# VIEWER: read-only
 
 
 def has_permission(role: MembershipRole, permission: str) -> bool:

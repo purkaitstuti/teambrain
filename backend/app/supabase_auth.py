@@ -1,9 +1,16 @@
 import os
+from datetime import datetime, timezone
 from functools import lru_cache
 
 import httpx
 import jwt
 from jwt import PyJWKClient
+
+
+# Small leeway (seconds) to tolerate clock skew between Supabase token issuance
+# and backend verification time. Applies only to exp/nbf/iat validation.
+# Signature, issuer, and audience validation are unaffected.
+JWT_LEEWAY_SECONDS = 60
 
 
 class SupabaseTokenError(Exception):
@@ -54,7 +61,10 @@ def _verify_via_supabase_user_api(project_url: str, token: str) -> dict:
             timeout=10.0,
         )
     except Exception as exc:
+        print(f"[supabase_auth] /auth/v1/user request failed: {type(exc).__name__}")
         raise SupabaseTokenError(f"Failed to verify token with Supabase: {type(exc).__name__}") from exc
+
+    print(f"[supabase_auth] /auth/v1/user status: {response.status_code}")
 
     if response.status_code != 200:
         raise SupabaseTokenError("Invalid or expired Supabase access token")
@@ -86,6 +96,21 @@ def _verify_via_supabase_user_api(project_url: str, token: str) -> dict:
     }
 
 
+def _log_claims_timing(claims: dict, backend_now: float) -> None:
+    iat = claims.get("iat")
+    nbf = claims.get("nbf")
+    exp = claims.get("exp")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    lines = [f"[supabase_auth] backend UTC now={now_iso} ({int(backend_now)})"]
+    if iat is not None:
+        lines.append(f"[supabase_auth] token iat={iat} ({int(backend_now - iat)}s ago)")
+    if nbf is not None:
+        lines.append(f"[supabase_auth] token nbf={nbf} ({int(backend_now - nbf)}s from now)")
+    if exp is not None:
+        lines.append(f"[supabase_auth] token exp={exp} ({int(exp - backend_now)}s until expiry)")
+    print(" | ".join(lines))
+
+
 def verify_supabase_token(token: str) -> dict:
     project_url = os.getenv("SUPABASE_URL", "").rstrip("/")
     if not project_url:
@@ -94,10 +119,12 @@ def verify_supabase_token(token: str) -> dict:
     try:
         header = jwt.get_unverified_header(token)
     except Exception as exc:
+        print(f"[supabase_auth] JWT header parse failed: {type(exc).__name__}")
         raise SupabaseTokenError("Invalid Supabase access token") from exc
 
     alg = header.get("alg")
     issuer = f"{project_url}/auth/v1"
+    print(f"[supabase_auth] JWT alg={alg}, issuer configured={issuer}")
 
     if alg in ("ES256", "RS256"):
         try:
@@ -109,20 +136,64 @@ def verify_supabase_token(token: str) -> dict:
                 audience="authenticated",
                 options={"require": ["exp", "iat", "sub", "iss", "aud"]},
                 issuer=issuer,
+                leeway=JWT_LEEWAY_SECONDS,
             )
             if not claims.get("sub"):
                 raise SupabaseTokenError("Token has no user identity")
+            backend_now = datetime.now(timezone.utc).timestamp()
+            _log_claims_timing(claims, backend_now)
+            print("[supabase_auth] JWKS verification succeeded")
             return claims
+        except jwt.ImmatureSignatureError as exc:
+            backend_now = datetime.now(timezone.utc).timestamp()
+            try:
+                unverified_claims = jwt.decode(
+                    token, options={"verify_signature": False}
+                )
+                _log_claims_timing(unverified_claims, backend_now)
+            except Exception:
+                print(f"[supabase_auth] backend UTC now={datetime.now(timezone.utc).isoformat()} ({int(backend_now)})")
+            print(f"[supabase_auth] JWKS verification: token not yet valid (ImmatureSignatureError)")
+            raise SupabaseTokenError("Supabase access token not yet valid") from exc
         except jwt.ExpiredSignatureError as exc:
+            print("[supabase_auth] JWKS verification: token expired")
             raise SupabaseTokenError("Supabase access token expired") from exc
         except jwt.InvalidTokenError as exc:
+            print(f"[supabase_auth] JWKS verification: invalid token ({type(exc).__name__})")
             raise SupabaseTokenError("Invalid Supabase access token") from exc
         except SupabaseTokenError:
             raise
         except Exception:
-            # JWKS fetch or key lookup may fail if the project uses symmetric HS256
-            # or restricts JWKS; fall back to Supabase Auth /auth/v1/user validation.
+            print(f"[supabase_auth] JWKS verification failed, falling back to /auth/v1/user")
             return _verify_via_supabase_user_api(project_url, token)
+
+    if alg == "HS256":
+        jwt_secret = os.getenv("SUPABASE_JWT_SECRET", "").strip()
+        if jwt_secret:
+            try:
+                claims = jwt.decode(
+                    token,
+                    jwt_secret,
+                    algorithms=["HS256"],
+                    audience="authenticated",
+                    options={"require": ["exp", "iat", "sub", "iss", "aud"]},
+                    issuer=issuer,
+                    leeway=JWT_LEEWAY_SECONDS,
+                )
+                if not claims.get("sub"):
+                    raise SupabaseTokenError("Token has no user identity")
+                backend_now = datetime.now(timezone.utc).timestamp()
+                _log_claims_timing(claims, backend_now)
+                print("[supabase_auth] HS256 verification succeeded")
+                return claims
+            except SupabaseTokenError:
+                raise
+            except Exception as exc:
+                print(f"[supabase_auth] HS256 verification failed: {type(exc).__name__}")
+                raise SupabaseTokenError("Invalid Supabase access token") from exc
+
+    print(f"[supabase_auth] Falling back to /auth/v1/user for alg={alg}")
+    return _verify_via_supabase_user_api(project_url, token)
 
     if alg == "HS256":
         jwt_secret = os.getenv("SUPABASE_JWT_SECRET", "").strip()
@@ -138,10 +209,13 @@ def verify_supabase_token(token: str) -> dict:
                 )
                 if not claims.get("sub"):
                     raise SupabaseTokenError("Token has no user identity")
+                print("[supabase_auth] HS256 verification succeeded")
                 return claims
             except SupabaseTokenError:
                 raise
             except Exception as exc:
+                print(f"[supabase_auth] HS256 verification failed: {type(exc).__name__}")
                 raise SupabaseTokenError("Invalid Supabase access token") from exc
 
+    print(f"[supabase_auth] Falling back to /auth/v1/user for alg={alg}")
     return _verify_via_supabase_user_api(project_url, token)
