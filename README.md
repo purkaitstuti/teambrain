@@ -12,7 +12,7 @@ TeamBrain is an open-source shared intelligence and collaboration platform for h
 - [Core Features](#core-features)
 - [How Geniffy Powers TeamBrain](#how-geniffy-powers-teambrain)
   - [1. Geniffy SDK & Memory Space (`geniffy_service.py`)](#1-geniffy-sdk--memory-space-geniffy_servicepy)
-  - [2. Local-First Persistence & Outage Resilience (`memory_service.py`)](#2-local-first-persistence--outage-resilience-memory_servicepy)
+  - [2. Local Sync Ledger & Outage Resilience (`memory_service.py`)](#2-local-sync-ledger--outage-resilience-memory_servicepy)
   - [3. Cross-Agent Attribution & Workspace Isolation](#3-cross-agent-attribution--workspace-isolation)
   - [4. Semantic Search, Context Retrieval & Local Fallback](#4-semantic-search-context-retrieval--local-fallback)
   - [5. Memory Corrections, History & Lifecycle](#5-memory-corrections-history--lifecycle)
@@ -34,7 +34,7 @@ When multiple developers and AI coding assistants work on the same codebase:
 - **Debugging repeats**: Teams hit the same failed fixes and dead-ends because those lessons live in ephemeral chat logs.
 - **Architectural drift**: Decisions made across tools aren't captured in a shared, queryable source of truth.
 
-TeamBrain acts as the shared project brain—combining **Geniffy** for semantic memory ingestion, search, and contextual synthesis with a **FastAPI + PostgreSQL/SQLite** control plane for workspaces, RBAC, human authentication, agent identities, tasks, handoffs, and audit history.
+TeamBrain acts as the shared project brain—using **Geniffy** as the primary semantic memory store for ingestion, search, and contextual synthesis, paired with a lightweight **FastAPI** application database (SQLite locally or PostgreSQL in production) for user auth, workspaces, RBAC, agent identities, tasks, and sync tracking.
 
 ---
 
@@ -66,14 +66,14 @@ Geniffy is the semantic memory engine at the heart of TeamBrain. Rather than cal
 - `correct_memory(memory_id, text)` → marks the previous Geniffy memory as wrong and stores the corrected version.
 - `delete_memory(memory_id)` → permanently deletes the memory from Geniffy.
 
-### 2. Local-First Persistence & Outage Resilience (`memory_service.py`)
+### 2. Local Sync Ledger & Outage Resilience (`memory_service.py`)
 
-TeamBrain never treats Geniffy calls as fire-and-forget. Every write follows a **local-first dual-write pattern**:
+**Geniffy is TeamBrain's primary semantic memory store**—every memory's semantic indexing, vector/context retrieval, and correction lifecycle lives in Geniffy (`teambrain_project` space). Alongside Geniffy, TeamBrain keeps a lightweight relational record in its app database as a **sync ledger, permission index, and outage buffer**:
 
-1. **Immediate local commit**: `POST /api/memories/` writes the memory to TeamBrain's relational database (`memories` table) first with `sync_status = "pending"`.
-2. **Geniffy ingestion**: TeamBrain calls `geniffy_service.save_memory(...)`, records the returned `geniffy_id` and `geniffy_source_id`, and transitions the record to `sync_status = "synced"` with a `last_sync_at` timestamp.
-3. **Automatic failure recovery**: If Geniffy is unreachable or errors out, the memory is **not lost**. TeamBrain marks `sync_status = "failed"`, records a sanitized `sync_error` (with `GENIFFY_API_KEY` automatically redacted), increments `sync_attempts`, and enqueues a restart-safe background retry job (`enqueue_memory_sync` in `job_service.py`) with exponential backoff.
-4. **Manual retry endpoint**: Users and agents can also re-trigger sync anytime via `POST /api/memories/{memory_id}/retry-sync`.
+1. **Record & enqueue**: `POST /api/memories/` records the memory metadata locally (`sync_status = "pending"`).
+2. **Geniffy ingestion**: TeamBrain immediately sends the memory to Geniffy (`geniffy_service.save_memory(...)`), stores the returned `geniffy_id` and `geniffy_source_id`, and marks `sync_status = "synced"`.
+3. **Automatic failure recovery**: If Geniffy is temporarily unreachable, the memory is **not lost**—TeamBrain retains it in the buffer with `sync_status = "failed"`, stores a sanitized `sync_error` (with `GENIFFY_API_KEY` redacted), and schedules a background retry job (`enqueue_memory_sync` in `job_service.py`) with exponential backoff until Geniffy receives it.
+4. **Manual retry endpoint**: Users and agents can also re-trigger Geniffy sync anytime via `POST /api/memories/{memory_id}/retry-sync`.
 
 ### 3. Cross-Agent Attribution & Workspace Isolation
 
@@ -134,8 +134,8 @@ See [docs/architecture.md](docs/architecture.md) for more details.
 
 - **Frontend**: React 18, Vite 6, Lucide Icons, Supabase JS (`@supabase/supabase-js`)
 - **Backend**: FastAPI, SQLAlchemy 2, Alembic, Psycopg 3, Pydantic, PyJWT
-- **Memory Engine**: Geniffy Python SDK (`geniffy==0.7.0`)
-- **Databases**: PostgreSQL (Supabase transaction pooler in production) / SQLite (local development)
+- **Memory Engine (Primary Knowledge Store)**: Geniffy Python SDK (`geniffy==0.7.0`)
+- **App Database (Auth, Workspaces, Tasks & Sync Ledger)**: SQLite (local dev) or PostgreSQL (production via `DATABASE_URL`)
 - **Authentication**: Supabase Google OAuth (humans), MCP OAuth 2.1 + PKCE, hashed per-agent API keys, Admin session auth
 - **Agent SDK**: Stdlib-only Python client (`sdk/teambrain_client.py`)
 
@@ -232,7 +232,7 @@ The root [`vercel.json`](vercel.json) deploys both the Vite frontend and the Fas
 - `/api/(.*)`, `/health(.*)`, and `/.well-known/(.*)` route to the `backend` FastAPI service.
 - All other routes serve the `frontend` SPA.
 
-When using Supabase PostgreSQL on Vercel serverless functions, use Supabase's **transaction pooler (port `6543`)** with `?sslmode=require` (configured in `backend/app/db/database.py` with `NullPool` and `prepare_threshold=None`) and run `alembic upgrade head` against the database before deploying.
+When deploying to production, point `DATABASE_URL` to a PostgreSQL database (for auth, workspaces, and sync metadata) and set `GENIFFY_API_KEY` for Geniffy memory storage; run `alembic upgrade head` against the database before serving traffic.
 
 ### Render (Optional Standalone Backend)
 
