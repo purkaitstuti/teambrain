@@ -28,6 +28,13 @@ from app.models.workspace_task import (
     WorkspaceTaskProgress,
     WorkspaceTaskStatus,
 )
+from app.models.collaboration_run import (
+    CollaborationRun,
+    CollaborationRunAssignment,
+    CollaborationRunStatus,
+    CollaborationStage,
+    TERMINAL_RUN_STATUSES,
+)
 
 __all__ = [
     "ActivityEvent",
@@ -62,4 +69,9 @@ __all__ = [
     "WorkspaceTaskPriority",
     "WorkspaceTaskProgress",
     "WorkspaceTaskStatus",
+    "CollaborationRun",
+    "CollaborationRunAssignment",
+    "CollaborationRunStatus",
+    "CollaborationStage",
+    "TERMINAL_RUN_STATUSES",
 ]

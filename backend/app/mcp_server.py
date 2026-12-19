@@ -40,6 +40,20 @@ from app.services import (
     task_service,
     workspace_service,
 )
+from app.services.collaboration_service import (
+    CollaborationError,
+    CollaborationNotFoundError,
+    complete_ai_handoff,
+    create_ai_handoff,
+    get_pending_handoffs,
+    get_project_context,
+    list_accessible_projects,
+    mark_message_read,
+    read_project_messages,
+    record_project_decision,
+    save_project_memory,
+    send_project_message,
+)
 from app.services.memory_service import GeniffySyncError, MemoryNotFoundError
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -208,6 +222,315 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "workspace_id": {"type": "integer", "description": "Optional workspace filter."},
                 "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 100},
             },
+        },
+    },
+    # ------------------------------------------------------------------
+    # Phase 2: AI Collaboration Bridge tools (AI-to-AI communication)
+    # ------------------------------------------------------------------
+    {
+        "name": "teambrain_list_projects",
+        "description": (
+            "List workspaces accessible to the authenticated AI agent or human, "
+            "optionally filtered by a required collaboration permission."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "permission": {
+                    "type": "string",
+                    "description": "Required collaboration permission (default: collaboration.read).",
+                    "default": "collaboration.read",
+                },
+            },
+        },
+    },
+    {
+        "name": "teambrain_get_project_context",
+        "description": (
+            "Retrieve project context for a workspace: members, recent messages, "
+            "and open AI handoffs."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Target workspace ID.",
+                },
+            },
+            "required": ["workspace_id"],
+        },
+    },
+    {
+        "name": "teambrain_search_project_memories",
+        "description": (
+            "Search project memories across accessible workspaces using the existing "
+            "memory retrieval implementation. Results respect workspace and visibility controls."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search query.",
+                },
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Optional workspace filter.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 5,
+                    "minimum": 1,
+                    "maximum": 50,
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "teambrain_read_project_messages",
+        "description": (
+            "Retrieve collaboration messages from an authorized workspace thread, "
+            "with optional recipient filtering for direct messages."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Target workspace ID.",
+                },
+                "thread_id": {
+                    "type": "integer",
+                    "description": "Optional thread ID for threaded replies.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 50,
+                    "minimum": 1,
+                    "maximum": 100,
+                },
+                "offset": {
+                    "type": "integer",
+                    "default": 0,
+                    "minimum": 0,
+                },
+                "recipient_agent_id": {
+                    "type": "string",
+                    "description": "Optional recipient agent ID for direct messages.",
+                },
+            },
+            "required": ["workspace_id"],
+        },
+    },
+    {
+        "name": "teambrain_send_project_message",
+        "description": (
+            "Send a collaboration message from the authenticated sender to another "
+            "authorized agent or human in the workspace."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Target workspace ID.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Message content.",
+                },
+                "thread_id": {
+                    "type": "integer",
+                    "description": "Optional parent message ID for replies.",
+                },
+                "recipient_agent_id": {
+                    "type": "string",
+                    "description": "Optional recipient agent ID for direct messages.",
+                },
+                "message_type": {
+                    "type": "string",
+                    "description": "Message type (message, handoff_request, task_assignment, review_request, review_response, decision_proposal, decision_update).",
+                    "default": "message",
+                },
+                "referenced_memory_id": {
+                    "type": "integer",
+                    "description": "Optional referenced memory ID.",
+                },
+                "referenced_task_id": {
+                    "type": "integer",
+                    "description": "Optional referenced task ID.",
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Optional idempotency key to prevent duplicate messages.",
+                },
+            },
+            "required": ["workspace_id", "content"],
+        },
+    },
+    {
+        "name": "teambrain_create_ai_handoff",
+        "description": (
+            "Create a pending AI task handoff from the authenticated agent to another "
+            "authorized agent in the same workspace."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Target workspace ID.",
+                },
+                "to_agent_id": {
+                    "type": "string",
+                    "description": "Recipient agent ID.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Handoff title.",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Handoff description.",
+                    "default": "",
+                },
+                "related_message_id": {
+                    "type": "integer",
+                    "description": "Optional related discussion message ID.",
+                },
+                "related_memory_id": {
+                    "type": "integer",
+                    "description": "Optional related memory ID.",
+                },
+            },
+            "required": ["workspace_id", "to_agent_id", "title"],
+        },
+    },
+    {
+        "name": "teambrain_get_pending_handoffs",
+        "description": (
+            "Retrieve pending or active AI handoffs relevant to the authenticated agent, "
+            "optionally filtered by workspace and status."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Optional workspace filter.",
+                },
+                "status": {
+                    "type": "string",
+                    "description": "Optional status filter (pending, accepted, in_progress, completed, failed, blocked).",
+                },
+            },
+        },
+    },
+    {
+        "name": "teambrain_complete_ai_handoff",
+        "description": (
+            "Transition an AI handoff to a new status (accepted, in_progress, completed, blocked, failed). "
+            "Only the assigned agent can accept/start/complete/block; only the sender can mark failed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handoff_id": {
+                    "type": "integer",
+                    "description": "Handoff ID to transition.",
+                },
+                "status": {
+                    "type": "string",
+                    "description": "Target status (accepted, in_progress, completed, blocked, failed).",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional transition notes.",
+                },
+            },
+            "required": ["handoff_id", "status"],
+        },
+    },
+    {
+        "name": "teambrain_save_project_memory",
+        "description": (
+            "Save explicitly selected project knowledge to shared project memory "
+            "using the existing memory service."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Target workspace ID.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Memory content.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Short descriptive title.",
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Memory category (e.g. decision, note, architecture).",
+                },
+                "visibility": {
+                    "type": "string",
+                    "enum": ["shared", "private"],
+                    "default": "shared",
+                },
+                "agent_id": {
+                    "type": "string",
+                    "description": "Optional agent ID (defaults to authenticated agent).",
+                },
+                "metadata": {
+                    "type": "object",
+                    "description": "Additional structured metadata.",
+                },
+            },
+            "required": ["workspace_id", "content"],
+        },
+    },
+    {
+        "name": "teambrain_record_project_decision",
+        "description": (
+            "Record a human-approved project decision. Requires a human principal "
+            "with collaboration.write permission. AI agents cannot approve decisions."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "description": "Target workspace ID.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Decision title.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Decision content/rationale.",
+                },
+                "related_memory_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Optional related memory IDs.",
+                },
+                "proposing_agent_id": {
+                    "type": "string",
+                    "description": "Optional proposing agent ID.",
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Optional idempotency key to prevent duplicate decisions.",
+                },
+            },
+            "required": ["workspace_id", "title", "content"],
         },
     },
 ]
@@ -498,6 +821,157 @@ def execute_tool(
         )
         return listed
 
+    # ------------------------------------------------------------------
+    # Phase 2: AI Collaboration Bridge tool handlers
+    # ------------------------------------------------------------------
+
+    if name == "teambrain_list_projects":
+        permission = args.get("permission") or "collaboration.read"
+        return list_accessible_projects(db, principal, permission=permission)
+
+    if name == "teambrain_get_project_context":
+        workspace_id = args.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id is required")
+        return get_project_context(db, workspace_id, principal)
+
+    if name == "teambrain_search_project_memories":
+        query = (args.get("query") or "").strip()
+        if not query:
+            raise ValueError("query must not be empty")
+        workspace_id = args.get("workspace_id")
+        _check_ws_perm(db, principal, workspace_id, "knowledge.read")
+        agent_id = _resolve_agent(principal, args.get("agent_id"), db)
+        limit = max(1, min(50, int(args.get("limit") or 5)))
+        results = memory_service.search_memories(
+            db,
+            query,
+            limit,
+            agent_id,
+            workspace_id=workspace_id,
+            principal=principal,
+            allow_local_fallback=True,
+        )
+        return {"query": query, "workspace_id": workspace_id, "results": results}
+
+    if name == "teambrain_read_project_messages":
+        workspace_id = args.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id is required")
+        return read_project_messages(
+            db,
+            workspace_id,
+            principal,
+            thread_id=args.get("thread_id"),
+            limit=max(1, min(100, int(args.get("limit") or 50))),
+            offset=max(0, int(args.get("offset") or 0)),
+            recipient_agent_id=args.get("recipient_agent_id"),
+        )
+
+    if name == "teambrain_send_project_message":
+        workspace_id = args.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id is required")
+        content = (args.get("content") or "").strip()
+        if not content:
+            raise ValueError("content must not be empty")
+        return send_project_message(
+            db,
+            principal,
+            workspace_id,
+            content,
+            thread_id=args.get("thread_id"),
+            recipient_agent_id=args.get("recipient_agent_id"),
+            message_type=args.get("message_type") or "message",
+            referenced_memory_id=args.get("referenced_memory_id"),
+            referenced_task_id=args.get("referenced_task_id"),
+            idempotency_key=args.get("idempotency_key"),
+        )
+
+    if name == "teambrain_create_ai_handoff":
+        workspace_id = args.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id is required")
+        to_agent_id = args.get("to_agent_id")
+        if not to_agent_id:
+            raise ValueError("to_agent_id is required")
+        title = (args.get("title") or "").strip()
+        if not title:
+            raise ValueError("title must not be empty")
+        return create_ai_handoff(
+            db,
+            principal,
+            workspace_id,
+            to_agent_id,
+            title,
+            description=args.get("description") or "",
+            related_message_id=args.get("related_message_id"),
+            related_memory_id=args.get("related_memory_id"),
+        )
+
+    if name == "teambrain_get_pending_handoffs":
+        return get_pending_handoffs(
+            db,
+            principal,
+            workspace_id=args.get("workspace_id"),
+            status=args.get("status"),
+        )
+
+    if name == "teambrain_complete_ai_handoff":
+        handoff_id = args.get("handoff_id")
+        if handoff_id is None:
+            raise ValueError("handoff_id is required")
+        new_status = args.get("status")
+        if not new_status:
+            raise ValueError("status is required")
+        return complete_ai_handoff(
+            db,
+            principal,
+            int(handoff_id),
+            new_status,
+            notes=args.get("notes"),
+        )
+
+    if name == "teambrain_save_project_memory":
+        workspace_id = args.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id is required")
+        content = (args.get("content") or "").strip()
+        if not content:
+            raise ValueError("content must not be empty")
+        return save_project_memory(
+            db,
+            principal,
+            workspace_id,
+            content,
+            title=args.get("title"),
+            category=args.get("category"),
+            visibility=args.get("visibility") or "shared",
+            agent_id=args.get("agent_id"),
+            metadata=args.get("metadata"),
+        )
+
+    if name == "teambrain_record_project_decision":
+        workspace_id = args.get("workspace_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id is required")
+        title = (args.get("title") or "").strip()
+        if not title:
+            raise ValueError("title must not be empty")
+        content = (args.get("content") or "").strip()
+        if not content:
+            raise ValueError("content must not be empty")
+        return record_project_decision(
+            db,
+            principal,
+            workspace_id,
+            title,
+            content,
+            related_memory_ids=args.get("related_memory_ids"),
+            proposing_agent_id=args.get("proposing_agent_id"),
+            idempotency_key=args.get("idempotency_key"),
+        )
+
     raise KeyError(f"Unknown tool: {name}")
 
 
@@ -551,7 +1025,13 @@ def handle_jsonrpc(
                 "id": req_id,
                 "error": {"code": -32003, "message": exc.detail},
             }
-        except (ValueError, MemoryNotFoundError) as exc:
+        except (
+            ValueError,
+            MemoryNotFoundError,
+            CollaborationError,
+            CollaborationNotFoundError,
+            workspace_service.WorkspacePermissionError,
+        ) as exc:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,

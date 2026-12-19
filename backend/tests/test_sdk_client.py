@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk"))
 
-from teambrain_client import (  # noqa: E402
+from teambrain_client import (  # noqa: E402  # type: ignore[import-not-found]
     TeamBrainClient,
     TeamBrainConnectionError,
     TeamBrainError,
