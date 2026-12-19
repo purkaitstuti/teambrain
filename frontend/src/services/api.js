@@ -1,4 +1,4 @@
-const BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const BASE_URL = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 
 // Administrator session token (issued by POST /api/admin/login). Kept in
 // sessionStorage only - never persisted beyond the browser session, and

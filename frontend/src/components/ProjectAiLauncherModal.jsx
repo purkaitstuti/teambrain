@@ -60,8 +60,12 @@ export default function ProjectAiLauncherModal({
   const launchUrl = launchResult?.launch?.launch_url || platformInfo.launch_url || null;
   const integrationLevel = agent?.integration_level || "launch_only";
   const integrationLabel = agent?.integration_label || "Launch only";
-  const apiOrigin =
-    typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:8000` : "http://127.0.0.1:8000";
+  const apiOrigin = (
+    import.meta.env.VITE_API_BASE_URL ||
+    (typeof window !== "undefined"
+      ? `${window.location.protocol}//${window.location.hostname}:8000`
+      : "http://127.0.0.1:8000")
+  ).replace(/\/+$/, "");
 
   const copyText = async (text, key) => {
     try {

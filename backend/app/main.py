@@ -103,7 +103,11 @@ async def workspace_permission_handler(request, exc: WorkspacePermissionError):
     return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 def _allowed_origins() -> list[str]:
-    origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://teambrain-alpha.vercel.app",
+    ]
     frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
     if frontend_url and frontend_url not in origins:
         origins.append(frontend_url)
