@@ -282,12 +282,6 @@ h1 {
 
 
 @media(max-width: 850px) {
-  .sidebar { width: 75px; }
-
-  .brand span, .nav:not(.active), .label, .sidebar-bottom { display: none; }
-
-  .nav { font-size: 0; }
-
   .main { padding: 22px; }
 
   .stats { grid-template-columns: repeat(2, 1fr); }

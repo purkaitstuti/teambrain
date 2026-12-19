@@ -1388,6 +1388,8 @@ code, pre, .mono {
     transform: translateX(-100%);
     transition: transform 0.22s ease;
     width: 260px;
+    height: 100vh;
+    height: 100dvh;
   }
   .tb-sidebar.mobile-open {
     transform: translateX(0);
