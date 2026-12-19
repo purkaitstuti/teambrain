@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -46,8 +47,19 @@ def get_engine() -> Engine:
     if not url:
         raise DatabaseNotConfigured(NOT_CONFIGURED_MESSAGE)
     if _engine is None or _engine_url != url:
-        connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-        _engine = create_engine(url, future=True, connect_args=connect_args)
+        is_sqlite = url.startswith("sqlite")
+        connect_args = {"check_same_thread": False} if is_sqlite else {}
+        engine_kwargs = {"future": True}
+        if not is_sqlite:
+            # Serverless functions / Supavisor transaction pooler (:6543) must not hold
+            # persistent QueuePool connections or server-side prepared statements.
+            if ":6543" in url:
+                connect_args["prepare_threshold"] = None
+            if os.getenv("VERCEL") or ":6543" in url:
+                engine_kwargs["poolclass"] = NullPool
+            else:
+                engine_kwargs["pool_pre_ping"] = True
+        _engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
         _engine_url = url
         _session_factory = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
     return _engine
