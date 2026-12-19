@@ -92,6 +92,15 @@ def memory_to_dict(db: Session, memory: Memory, include_history: bool = False) -
             "agent_name": agent.name,
             "agent_type": agent.type,
         }
+    agent_platform = (getattr(agent, "platform", "custom") or "custom") if agent else None
+    if agent is not None:
+        platform_label = agent_service.get_platform_info(agent_platform)["label"]
+        source_attribution = f"{platform_label} · {agent.name}"
+    elif human is not None:
+        source_attribution = f"Human · {human.name or human.email or human.user_id}"
+    else:
+        source_attribution = "Unknown source"
+
     result = {
         "id": memory.id,
         "db_id": memory.id,
@@ -105,7 +114,8 @@ def memory_to_dict(db: Session, memory: Memory, include_history: bool = False) -
         "agent_id": memory.agent_id,
         "agent_name": agent.name if agent else None,
         "agent_type": agent.type if agent else None,
-        "agent_platform": (getattr(agent, "platform", "custom") or "custom") if agent else None,
+        "agent_platform": agent_platform,
+        "source_attribution": source_attribution,
         "human_user_id": memory.human_user_id,
         "human_name": human.name if human else None,
         "workspace_id": memory.workspace_id,

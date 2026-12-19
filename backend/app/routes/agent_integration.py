@@ -67,6 +67,9 @@ class KnowledgeCreate(BaseModel):
     derived_from_memory_ids: list[int] | None = None
     depends_on_memory_ids: list[int] | None = None
     workspace_id: int | None = None
+    project_id: int | None = None
+    tags: list[str] | None = None
+    importance: str | None = Field(default=None, pattern="^(low|medium|high|critical)$")
     visibility: str = Field(default="shared", pattern="^(shared|private)$")
 
     @field_validator("content")
@@ -172,8 +175,8 @@ def save_knowledge(
     agent_id = effective_agent_id(principal, data.agent_id)
     human_user_id = principal.human.user_id if principal.is_human else None
 
-    # Handle workspace
-    workspace_id = data.workspace_id
+    # Handle workspace (accept project_id as an alias for workspace_id)
+    workspace_id = data.workspace_id if data.workspace_id is not None else data.project_id
     _check_workspace_perm(db, principal, workspace_id, "knowledge.create")
 
     _idem_payload = data.model_dump()
@@ -193,6 +196,10 @@ def save_knowledge(
         metadata.setdefault("visibility", "shared")
     if data.task_ref and "task_ref" not in metadata:
         metadata["task_ref"] = data.task_ref
+    if data.tags:
+        metadata["tags"] = [str(t).strip().lower() for t in data.tags if str(t).strip()][:20]
+    if data.importance:
+        metadata["importance"] = data.importance
     kind = None
     if data.category and data.category.strip():
         normalized_category = data.category.strip().lower()

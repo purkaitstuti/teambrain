@@ -706,6 +706,26 @@ export async function recordProjectDecision(workspaceIdStr, body) {
   });
 }
 
+// -- Unified AI Workspace: project context handoff & launch -----------------
+
+export async function fetchProjectHandoffContext(workspaceIdStr, params = {}) {
+  const searchParams = new URLSearchParams();
+  if (params.agent_id) searchParams.set("agent_id", params.agent_id);
+  if (params.focus) searchParams.set("focus", params.focus);
+  if (params.limit !== undefined && params.limit !== null) searchParams.set("limit", String(params.limit));
+  const qs = searchParams.toString();
+  return request(
+    `/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/handoff-context${qs ? `?${qs}` : ""}`
+  );
+}
+
+export async function launchProjectInAi(workspaceIdStr, body) {
+  return request(`/api/collaboration/workspaces/${encodeURIComponent(workspaceIdStr)}/launch`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 // -- AI orchestration (Phase 5 - autonomous AI-to-AI collaboration) ----------
 
 export async function startCollaborationRun(body) {

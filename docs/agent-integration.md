@@ -544,3 +544,30 @@ TEAMBRAIN_BASE_URL=http://127.0.0.1:8000 TEAMBRAIN_ADMIN_TOKEN=... python exampl
 Agent Alpha saves knowledge after its task; Agent Beta retrieves it (with
 Alpha's attribution) before its related task, then contributes its own
 finding, which Alpha retrieves via search.
+
+## Unified AI Workspace MCP Tools
+
+In addition to the existing tools (`teambrain_save_knowledge`, `teambrain_get_context`, `teambrain_update_knowledge`, `teambrain_record_task`, `teambrain_report_changes`, `teambrain_get_history`, and collaboration tools), the MCP server exposes standardized workspace tools:
+
+- `teambrain_save_memory` — Save reusable knowledge (`content`, `title`, `workspace_id`/`project_id`, `category`, `tags`, `importance`, `related_task`, `visibility`, `idempotency_key`, `allow_duplicate`). Performs duplicate detection and best-effort conflict analysis.
+- `teambrain_update_memory` — Update an accessible memory while preserving its `MemoryHistory` and actor attribution.
+- `teambrain_search_memory` — Cross-agent semantic + keyword search with `source_attribution` (platform + agent/human name), lifecycle flags, and conflict warnings.
+- `teambrain_retrieve_context` — Pre-task context bundle with attributed memories and conflict/supersession notes.
+- `teambrain_record_progress` — Record completed and pending work (and optional `findings`) to shared project memory and agent task history.
+- `teambrain_record_failed_fix` — Record failed debugging approaches and working alternatives.
+- `teambrain_get_project_overview` — Retrieve concise, authorized project context: description, decisions, shared memories, pending tasks, failed fixes, conflicts, connected agents, and a ready-to-paste `handoff_prompt`.
+
+### Per-Platform Connection Summary
+
+| Platform | Launch Link | MCP Mode | Auto-inject into browser chat? |
+|---|---|---|---|
+| **ChatGPT** | `https://chatgpt.com/` | Custom MCP connector (OAuth 2.1 + PKCE at `/api/mcp`) | No — use MCP or copy the prepared context handoff |
+| **Claude** | `https://claude.ai/new` | Custom MCP connector (OAuth 2.1 + PKCE at `/api/mcp`) or stdio | No — use MCP or copy the prepared context handoff |
+| **Antigravity** | Local IDE/agent | Stdio (`python -m app.mcp_server`) or HTTP `/api/mcp` with Agent API Key | No — configure MCP or paste the prepared context handoff |
+| **Cursor** | Local IDE | Stdio (`python -m app.mcp_server`) or HTTP `/api/mcp` with Agent API Key | No — configure MCP or paste the prepared context handoff |
+| **Custom** | — | HTTP `/api/agent/*`, `/api/mcp`, or `sdk/teambrain_client.py` | No |
+
+### Project Context Handoff & Launch REST Endpoints
+
+- `GET /api/collaboration/workspaces/{workspace_id}/handoff-context` — Returns concise, authorized project context and `handoff_prompt` (optional `agent_id`, `focus`, `limit`).
+- `POST /api/collaboration/workspaces/{workspace_id}/launch` — Prepares the handoff payload for the selected `agent_id`, updates `last_active_at`, emits an `ai_project_launched` workspace activity event, and returns honest launch capabilities.

@@ -15,6 +15,7 @@ from app.security import Principal, get_principal
 from app.services.collaboration_service import (
     CollaborationError,
     CollaborationNotFoundError,
+    build_project_handoff_context,
     complete_ai_handoff,
     create_ai_handoff,
     get_pending_handoffs,
@@ -22,6 +23,7 @@ from app.services.collaboration_service import (
     list_accessible_projects,
     mark_message_read,
     read_project_messages,
+    record_ai_project_launch,
     record_project_decision,
     save_project_memory,
     send_project_message,
@@ -78,6 +80,12 @@ class DecisionRecord(BaseModel):
     content: str = Field(min_length=1)
     related_memory_ids: list[int] | None = None
     proposing_agent_id: str | None = Field(default=None, max_length=100)
+
+
+class ProjectLaunchRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100)
+    focus: str | None = Field(default=None, max_length=500)
+    limit: int = Field(default=8, ge=1, le=25)
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +316,59 @@ def record_decision(
             data.content,
             related_memory_ids=data.related_memory_ids,
             proposing_agent_id=data.proposing_agent_id,
+        )
+    except CollaborationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (CollaborationError, WorkspacePermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@router.get("/workspaces/{workspace_id_str}/handoff-context")
+def get_handoff_context(
+    workspace_id_str: str,
+    agent_id: str | None = Query(default=None),
+    focus: str | None = Query(default=None, max_length=500),
+    limit: int = Query(default=8, ge=1, le=25),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+):
+    """Retrieve concise, authorized project context prepared for AI platform handoff."""
+    from app.services.workspace_service import get_workspace_by_id
+
+    workspace = get_workspace_by_id(db, workspace_id_str)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    try:
+        return build_project_handoff_context(
+            db, workspace.id, principal, target_agent_id=agent_id, focus=focus, limit=limit
+        )
+    except CollaborationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (CollaborationError, WorkspacePermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@router.post("/workspaces/{workspace_id_str}/launch")
+def launch_project_in_ai(
+    workspace_id_str: str,
+    data: ProjectLaunchRequest,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+):
+    """Prepare a project context handoff for the selected AI agent and record the launch."""
+    from app.services.workspace_service import get_workspace_by_id
+
+    workspace = get_workspace_by_id(db, workspace_id_str)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    try:
+        return record_ai_project_launch(
+            db,
+            workspace.id,
+            principal,
+            data.agent_id,
+            focus=data.focus,
+            limit=data.limit,
         )
     except CollaborationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

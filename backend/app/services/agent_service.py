@@ -1,15 +1,115 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.agent import Agent, utcnow
 from app.models.human_user import HumanUser
+from app.models.mcp_oauth import McpOAuthToken
+from app.models.memory import SYNC_FAILED, Memory
 from app.models.workspace import WorkspaceMembership
 from app.repositories import agent_repository
 from app.security import generate_agent_api_key, hash_token
+
+
+# Honest capability metadata per platform. No platform browser UI supports
+# arbitrary automated prompt injection into a user's private conversation,
+# so supports_auto_context_injection is explicitly False everywhere.
+PLATFORM_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "chatgpt": {
+        "label": "ChatGPT",
+        "launch_url": "https://chatgpt.com/",
+        "mcp_supported": True,
+        "mcp_mode": "oauth_http",
+        "supports_auto_context_injection": False,
+        "handoff_note": (
+            "ChatGPT supports custom MCP connectors (OAuth 2.1 + PKCE) at /api/mcp. "
+            "If MCP is not connected yet, copy the prepared project context into your ChatGPT chat."
+        ),
+    },
+    "claude": {
+        "label": "Claude",
+        "launch_url": "https://claude.ai/new",
+        "mcp_supported": True,
+        "mcp_mode": "oauth_http",
+        "supports_auto_context_injection": False,
+        "handoff_note": (
+            "Claude supports custom MCP connectors (OAuth 2.1 + PKCE) at /api/mcp and local stdio MCP. "
+            "If MCP is not connected yet, copy the prepared project context into your Claude chat."
+        ),
+    },
+    "antigravity": {
+        "label": "Antigravity",
+        "launch_url": None,
+        "mcp_supported": True,
+        "mcp_mode": "stdio_or_http",
+        "supports_auto_context_injection": False,
+        "handoff_note": (
+            "Antigravity runs locally and connects via MCP (stdio bridge or HTTP /api/mcp with Agent API Key). "
+            "Copy the prepared project context or configure the TeamBrain MCP server in your workspace."
+        ),
+    },
+    "cursor": {
+        "label": "Cursor",
+        "launch_url": None,
+        "mcp_supported": True,
+        "mcp_mode": "stdio_or_http",
+        "supports_auto_context_injection": False,
+        "handoff_note": (
+            "Cursor connects via MCP (stdio bridge or HTTP /api/mcp with Agent API Key). "
+            "Copy the prepared project context or add the TeamBrain MCP server in Cursor settings."
+        ),
+    },
+    "custom": {
+        "label": "Custom AI Agent",
+        "launch_url": None,
+        "mcp_supported": True,
+        "mcp_mode": "api_key_http",
+        "supports_auto_context_injection": False,
+        "handoff_note": (
+            "Connect via HTTP REST (/api/agent/*), the Python SDK (sdk/teambrain_client.py), "
+            "or MCP (/api/mcp) using this agent's API key."
+        ),
+    },
+}
+
+
+def get_platform_info(platform: str | None) -> dict[str, Any]:
+    key = (platform or "custom").strip().lower()
+    base = PLATFORM_CAPABILITIES.get(key)
+    if base is not None:
+        return {"platform": key, **base}
+    return {
+        "platform": key,
+        "label": key.replace("-", " ").replace("_", " ").title(),
+        "launch_url": None,
+        "mcp_supported": True,
+        "mcp_mode": "api_key_http",
+        "supports_auto_context_injection": False,
+        "handoff_note": (
+            "Connect via HTTP REST (/api/agent/*), the Python SDK, or MCP (/api/mcp) using this agent's API key."
+        ),
+    }
+
+
+def _compute_integration_level(
+    *,
+    active: bool,
+    has_key: bool,
+    has_mcp: bool,
+    sync_error_count: int,
+) -> tuple[str, str]:
+    if not active:
+        return "launch_only", "Inactive"
+    if sync_error_count > 0:
+        return "sync_error", "Sync error"
+    if has_mcp:
+        return "mcp_connected", "MCP connected"
+    if has_key:
+        return "connected", "Connected"
+    return "launch_only", "Launch only"
 
 
 def _epoch(value: datetime | None) -> float | None:
@@ -33,6 +133,8 @@ def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
     owner_name = None
     owner_email = None
     workspace_ids: list[int] = []
+    mcp_token_count = 0
+    sync_error_count = 0
     if db is not None:
         if agent.owner_human_user_id:
             owner = db.scalar(
@@ -48,15 +150,48 @@ def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
                 )
             ).all()
         )
+        if has_key and agent.api_key_hash:
+            now = utcnow()
+            mcp_token_count = int(
+                db.scalar(
+                    select(func.count(McpOAuthToken.id)).where(
+                        McpOAuthToken.agent_id == agent.agent_id,
+                        McpOAuthToken.agent_key_hash == agent.api_key_hash,
+                        McpOAuthToken.revoked_at.is_(None),
+                        McpOAuthToken.expires_at > now,
+                    )
+                )
+                or 0
+            )
+        sync_error_count = int(
+            db.scalar(
+                select(func.count(Memory.id)).where(
+                    Memory.agent_id == agent.agent_id,
+                    Memory.deleted_at.is_(None),
+                    Memory.sync_status == SYNC_FAILED,
+                )
+            )
+            or 0
+        )
     elif getattr(agent, "owner", None) is not None:
         owner_name = agent.owner.name
         owner_email = agent.owner.email
+
+    platform = getattr(agent, "platform", "custom") or "custom"
+    has_mcp_connection = mcp_token_count > 0
+    integration_level, integration_label = _compute_integration_level(
+        active=bool(agent.active),
+        has_key=has_key,
+        has_mcp=has_mcp_connection,
+        sync_error_count=sync_error_count,
+    )
 
     return {
         "agent_id": agent.agent_id,
         "name": agent.name,
         "type": agent.type,
-        "platform": getattr(agent, "platform", "custom") or "custom",
+        "platform": platform,
+        "platform_info": get_platform_info(platform),
         "owner_human_user_id": getattr(agent, "owner_human_user_id", None),
         "owner_name": owner_name,
         "owner_email": owner_email,
@@ -64,6 +199,11 @@ def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
         "description": agent.description or "",
         "active": bool(agent.active),
         "connection_status": connection_status,
+        "integration_level": integration_level,
+        "integration_label": integration_label,
+        "has_mcp_connection": has_mcp_connection,
+        "mcp_token_count": mcp_token_count,
+        "sync_error_count": sync_error_count,
         "has_api_key": has_key,
         "api_key_created_at": _epoch(agent.api_key_created_at),
         "api_key_revoked_at": _epoch(agent.api_key_revoked_at),

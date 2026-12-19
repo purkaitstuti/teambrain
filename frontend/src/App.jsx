@@ -92,7 +92,13 @@ import {
 } from "./services/api";
 import GoogleLogin from "./components/GoogleLogin";
 import { signOutSupabase } from "./services/supabaseAuth";
-import CollaborationDashboard from "./components/collaboration/CollaborationDashboard";
+import ProjectAiLauncherModal from "./components/ProjectAiLauncherModal";
+import LandingPage from "./components/LandingPage";
+import AppSidebar from "./components/AppSidebar";
+import PeopleAiNetwork from "./components/PeopleAiNetwork";
+import ProjectConnectionGraph, { getPlatformAccent } from "./components/ProjectConnectionGraph";
+import MemoryKnowledgeGraph from "./components/MemoryKnowledgeGraph";
+import OverviewBannerScene from "./components/OverviewBannerScene";
 
 function truncate(text, maxLength = 200) {
   if (!text) return "";
@@ -118,20 +124,7 @@ function formatTimestamp(ts) {
 }
 
 function GoogleLoginGate({ onLoggedIn }) {
-  return (
-    <div className="login-screen">
-      <div className="modal login-card">
-        <div className="brand login-brand">
-          <Brain size={30} /><span>TeamBrain</span>
-        </div>
-        <h2><Lock size={18} /> Sign in to TeamBrain</h2>
-        <p className="login-note">
-          Sign in with your Google account to access shared project memory, workspaces, and team discussions.
-        </p>
-        <GoogleLogin onLoggedIn={onLoggedIn} />
-      </div>
-    </div>
-  );
+  return <LandingPage onLoggedIn={onLoggedIn} />;
 }
 
 function MemoryCard({ memory, onClick, onRetry, projectName }) {
@@ -725,6 +718,23 @@ function App() {
   });
   const [activityAgentFilter, setActivityAgentFilter] = useState("");
   const [activityUserFilter, setActivityUserFilter] = useState("");
+  const [launcherState, setLauncherState] = useState(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState(null);
+  const [settingsDraft, setSettingsDraft] = useState({ name: "", description: "", status: "active" });
+
+  const integrationBadgeClass = (level) => {
+    if (level === "mcp_connected") return "integration-mcp";
+    if (level === "connected") return "integration-connected";
+    if (level === "sync_error") return "integration-error";
+    return "integration-launch";
+  };
+
+  const openAgentLauncher = (agent, workspace = null, tab = "handoff") => {
+    setLauncherState({ agent, workspace, tab });
+  };
 
   // Failed approaches capture state
   const [showRecordFailedFix, setShowRecordFailedFix] = useState(false);
@@ -768,6 +778,17 @@ function App() {
   // Workspace state
   const [workspaces, setWorkspaces] = useState([]);
   const [selectedWorkspace, setSelectedWorkspace] = useState(null);
+
+  useEffect(() => {
+    const active = selectedWorkspace || workspaces[0] || null;
+    if (active) {
+      setSettingsDraft({
+        name: active.name || "",
+        description: active.description || "",
+        status: active.status || "active",
+      });
+    }
+  }, [selectedWorkspace, workspaces]);
   const [workspaceMembers, setWorkspaceMembers] = useState([]);
   const [workspaceTasks, setWorkspaceTasks] = useState([]);
   const [workspaceDiscussions, setWorkspaceDiscussions] = useState([]);
@@ -958,12 +979,6 @@ function App() {
       loadWorkspaceNotifications(selectedWorkspace.workspace_id);
       loadWorkspaceActivity(selectedWorkspace.workspace_id);
     }
-    if (view === "ai-collaboration") {
-      loadCollaborationProjects();
-      if (selectedWorkspace) {
-        loadCollaborationData(selectedWorkspace);
-      }
-    }
     document.querySelector(".main")?.scrollTo({ top: 0 });
   };
 
@@ -1023,6 +1038,80 @@ function App() {
                   ))}
                 </ul>
               </div>
+            </div>
+
+            <div className="continue-ai-section">
+              <div className="context-panel-header">
+                <div>
+                  <h3>Continue Working With AI</h3>
+                  <p className="muted" style={{ marginTop: "4px" }}>
+                    Open "{selectedWorkspace.name}" in a connected AI platform with its authorized TeamBrain context.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setNewAgentKeyResult(null);
+                    setNewAgentForm({
+                      name: "",
+                      platform: "chatgpt",
+                      agentId: "",
+                      description: "",
+                      workspaceId: String(selectedWorkspace.id),
+                    });
+                    setShowConnectAgent(true);
+                  }}
+                >
+                  <Plus size={14} /> Connect AI Agent
+                </button>
+              </div>
+              {(() => {
+                const projectAgents = connectedAgents.filter((a) =>
+                  (a.workspace_ids || []).includes(selectedWorkspace.id)
+                );
+                if (projectAgents.length === 0) {
+                  return (
+                    <p className="muted" style={{ marginTop: "10px" }}>
+                      No AI agents are attached to this project yet. Connect ChatGPT, Claude, or Antigravity to share context across platforms.
+                    </p>
+                  );
+                }
+                return (
+                  <div className="continue-ai-grid">
+                    {projectAgents.map((agent) => (
+                      <article key={`cw-${agent.agent_id}`} className="continue-ai-card">
+                        <div className="agent-connection-header">
+                          <div>
+                            <strong>{agent.name}</strong>
+                            <p className="muted activity-meta">
+                              {agent.platform_info?.label || agent.platform}
+                            </p>
+                          </div>
+                          <span className={`sync-badge ${integrationBadgeClass(agent.integration_level)}`}>
+                            {agent.integration_label || "Launch only"}
+                          </span>
+                        </div>
+                        <div className="agent-stats-row">
+                          <span>Saved: <strong>{agent.memories_contributed ?? 0}</strong></span>
+                          <span>Retrieved: <strong>{agent.memories_retrieved ?? 0}</strong></span>
+                        </div>
+                        <p className="muted activity-meta">
+                          Last sync: {formatTimestamp(agent.last_sync_at || agent.last_active_at) || "—"}
+                        </p>
+                        <button
+                          type="button"
+                          className="primary"
+                          style={{ marginTop: "auto", justifyContent: "center" }}
+                          onClick={() => openAgentLauncher(agent, selectedWorkspace, "launch")}
+                        >
+                          <ExternalLink size={14} /> Open This Project
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="context-panel" style={{ marginTop: "20px" }}>
@@ -1368,44 +1457,10 @@ function App() {
             </ul>
           </div>
         );
-      case "ai-collaboration":
-        return (
-          <CollaborationDashboard
-            workspace={{
-              ...selectedWorkspace,
-              members: collabMembers,
-            }}
-            messages={collabMessages}
-            messagesTotal={collabMessagesTotal}
-            messagesOffset={collabMessagesOffset}
-            handoffs={collabHandoffs}
-            memories={collabMemories}
-            decisions={collabDecisions}
-            error={collabError}
-            busy={collabBusy}
-            newMessage={collabNewMessage}
-            recipient={collabRecipient}
-            messageType={collabMessageType}
-            newHandoff={collabNewHandoff}
-            sending={collabSending}
-            creatingHandoff={collabCreatingHandoff}
-            onSetNewMessage={setCollabNewMessage}
-            onSetRecipient={setCollabRecipient}
-            onSetMessageType={setCollabMessageType}
-            onSetNewHandoff={setCollabNewHandoff}
-            onSendMessage={handleSendCollabMessage}
-            onCreateHandoff={handleCreateCollabHandoff}
-            onUpdateHandoff={handleUpdateCollabHandoff}
-            onSaveMemory={handleSaveCollabMemory}
-            onRecordDecision={handleRecordCollabDecision}
-            onLoadMoreMessages={loadMoreCollaborationMessages}
-            onRefresh={() => selectedWorkspace && loadCollaborationData(selectedWorkspace)}
-          />
-        );
       default:
         return (
           <div>
-            <p className="muted">Select a workspace or create a new one to start collaborating.</p>
+            <p className="muted">Select a project to get started.</p>
           </div>
         );
     }
@@ -2213,7 +2268,7 @@ function App() {
     "overview": "OVERVIEW",
     "shared-memory": "SHARED MEMORY",
     "failed-fixes": "FAILED FIXES",
-    "agent-activity": "AGENT ACTIVITY",
+    "agent-activity": "CONNECTED INTELLIGENCE",
     "tasks": "TASKS",
     "workspaces": "PROJECTS",
     "workspace-overview": "PROJECT OVERVIEW",
@@ -2223,8 +2278,24 @@ function App() {
     "workspace-knowledge": "KNOWLEDGE",
     "workspace-reviews": "REVIEWS",
     "workspace-notifications": "NOTIFICATIONS",
-    "ai-collaboration": "AI COLLABORATION",
+    "workspace-settings": "WORKSPACE SETTINGS",
+    "integrations": "INTEGRATIONS",
   };
+
+  const pageMeta = (() => {
+    switch (activeNav) {
+      case "overview":
+        return { title: "Welcome back.", subtitle: "Your collective intelligence, connected." };
+      case "agent-activity":
+        return { title: "Connected Intelligence", subtitle: "Every agent connected. Every project remembered." };
+      case "integrations":
+        return { title: "Integrations", subtitle: "MCP, OAuth 2.1, and API connections." };
+      case "workspace-settings":
+        return { title: "Workspace Settings", subtitle: "Manage project details and status." };
+      default:
+        return { title: "Project Intelligence", subtitle: "One project. Multiple agents. One memory." };
+    }
+  })();
 
   if (!authChecked) {
     return (
@@ -2240,116 +2311,209 @@ function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="brand">
-          <Brain size={30} />
-          <span>TeamBrain</span>
-        </div>
-
-        <p className="label">PROJECTS</p>
-        <button type="button" className={`nav ${activeNav === "overview" ? "active" : ""}`} onClick={() => handleNav("overview")}><Activity /> Overview</button>
-        <button type="button" className={`nav ${activeNav === "workspaces" ? "active" : ""}`} onClick={() => handleNav("workspaces")}>
-          <Users /> Projects {myInvites.length > 0 && <span className="nav-badge">{myInvites.length}</span>}
-        </button>
-
-        <p className="label">INTELLIGENCE</p>
-        <button type="button" className={`nav ${activeNav === "shared-memory" ? "active" : ""}`} onClick={() => handleNav("shared-memory")}><Database /> Shared Memory</button>
-        <button type="button" className={`nav ${activeNav === "agent-activity" ? "active" : ""}`} onClick={() => handleNav("agent-activity")}><GitBranch /> Agent Activity</button>
-        <button type="button" className={`nav ${activeNav === "failed-fixes" ? "active" : ""}`} onClick={() => handleNav("failed-fixes")}><History /> Failed Fixes</button>
-        <button type="button" className={`nav ${activeNav === "tasks" ? "active" : ""}`} onClick={() => handleNav("tasks")}><FileText /> Tasks</button>
-        <button type="button" className={`nav ${activeNav === "ai-collaboration" ? "active" : ""}`} onClick={() => handleNav("ai-collaboration")}><MessageSquare /> AI Collaboration</button>
-
-        <div className="sidebar-bottom">
-          {getConnectionIndicator()}
-          <p className="admin-user"><UserCheck size={12} /> {humanUser?.name || humanUser?.email}</p>
-          {humanUser?.email && <p className="user-email-muted">{humanUser.email}</p>}
-          <button type="button" className="secondary logout-btn" onClick={handleLogout}>
-            <LogOut size={14} /> Log out
-          </button>
-          <p>TeamBrain v1.0</p>
-        </div>
-      </aside>
+      <AppSidebar
+        activeNav={activeNav}
+        onNav={handleNav}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        mobileOpen={mobileMenuOpen}
+        onToggleMobile={setMobileMenuOpen}
+        inviteCount={myInvites.length}
+        connectionIndicator={getConnectionIndicator()}
+        humanUser={humanUser}
+        onLogout={handleLogout}
+      />
 
       <main className="main">
         <header>
           <div>
-            <p className="muted">TEAMBRAIN / {pageLabels[activeNav]}</p>
-            <h1>Project Intelligence</h1>
-            <p className="subtitle">
-              One project. Multiple agents. One collective memory.
-            </p>
+            <p className="muted">TEAMBRAIN / {pageLabels[activeNav] || "WORKSPACE"}</p>
+            <h1>{pageMeta.title}</h1>
+            <p className="subtitle">{pageMeta.subtitle}</p>
           </div>
         </header>
 
-        {activeNav === "overview" && (
-          <>
-            <section className="hero" id="overview">
-              <div>
-                <span className="badge">AI COLLABORATION PLATFORM</span>
-                <h2>Never lose your<br />project context again.</h2>
-                <p>
-                  Create a project, invite teammates, and connect ChatGPT, Claude, or Antigravity to share collective knowledge.
-                </p>
-              </div>
-              <Brain size={100} className="hero-icon" />
-            </section>
+        <div key={activeNav} className="tb-view-enter">
 
-            <section className="stats">
-              <div className="stat">
-                <Users />
-                <p>My Projects</p>
-                <h2>{workspaces.length}</h2>
-              </div>
-              <div className="stat">
-                <Bot />
-                <p>Connected Agents</p>
-                <h2>{connectedAgents.length}</h2>
-              </div>
-              <div className="stat">
-                <Database />
-                <p>Collected Knowledge</p>
-                <h2>{memories.length}</h2>
-              </div>
-              <div className="stat">
-                <Activity />
-                <p>Backend Status</p>
-                <h2>{connectionStatus === "connected" ? "Live" : connectionStatus === "error" ? "Error" : "Offline"}</h2>
-              </div>
-            </section>
+        {activeNav === "overview" && (() => {
+          const collaboratorCount = new Set(
+            [
+              humanUser?.user_id,
+              ...connectedAgents.map((a) => a.owner_human_user_id),
+              ...memories.map((m) => m.human_user_id),
+            ].filter(Boolean)
+          ).size;
+          const totalContributions = connectedAgents.reduce(
+            (sum, a) => sum + Number(a.memories_contributed || 0),
+            0
+          );
+          return (
+            <>
+              <section className="hero tb-overview-hero" id="overview">
+                <div className="tb-overview-hero-copy">
+                  <span className="badge">SHARED AI MEMORY</span>
+                  <h2>Different minds. Different models.<br />One shared intelligence.</h2>
+                  <p>One person. Multiple AI assistants. Continuous progress. One shared memory.</p>
+                </div>
+                <OverviewBannerScene
+                  agentCount={connectedAgents.length}
+                  memoryCount={memories.length}
+                />
+              </section>
 
-            <section className="workspaces-section" style={{ marginTop: "24px" }}>
-              <div className="section-header">
-                <h2>Your Projects ({workspaces.length})</h2>
-                <button type="button" className="secondary" onClick={() => handleNav("workspaces")}>
-                  Manage Projects
-                </button>
-              </div>
-              {workspaces.length === 0 ? (
-                <div className="empty-state">
-                  <p>No projects yet. Open Projects in the sidebar to create your first project.</p>
+              <section className="tb-metrics-ribbon" aria-label="Workspace metrics">
+                <div className="tb-metric-cell">
+                  <span className="tb-metric-label"><Users size={13} /> Total Projects</span>
+                  <strong className="tb-metric-value">{workspaces.length}</strong>
                 </div>
-              ) : (
-                <div className="workspaces-grid">
-                  {workspaces.map((ws) => (
-                    <article key={ws.workspace_id} className="workspace-card" onClick={() => handleWorkspaceSelect(ws)}>
-                      <div className="workspace-card-header">
-                        <h3>{ws.name}</h3>
-                        <span className="workspace-status">ID: {ws.id}</span>
-                      </div>
-                      <p className="workspace-desc">{ws.description || "Shared AI project"}</p>
-                      <div className="workspace-meta">
-                        <span>Your role: {ws.user_role}</span>
-                      </div>
-                      <button className="secondary workspace-enter" onClick={(e) => { e.stopPropagation(); handleWorkspaceSelect(ws); }}>
-                        Open Project
-                      </button>
-                    </article>
-                  ))}
+                <div className="tb-metric-cell">
+                  <span className="tb-metric-label"><Bot size={13} /> Connected AI Agents</span>
+                  <strong className="tb-metric-value">{connectedAgents.length}</strong>
                 </div>
-              )}
-            </section>
-          </>
-        )}
+                <div className="tb-metric-cell">
+                  <span className="tb-metric-label"><Database size={13} /> Shared Memories</span>
+                  <strong className="tb-metric-value">{memories.length}</strong>
+                </div>
+                <div className="tb-metric-cell">
+                  <span className="tb-metric-label"><UserCheck size={13} /> Active Collaborators</span>
+                  <strong className="tb-metric-value">{collaboratorCount}</strong>
+                </div>
+                <div className="tb-metric-cell">
+                  <span className="tb-metric-label"><Activity size={13} /> Agent Contributions</span>
+                  <strong className="tb-metric-value">{totalContributions}</strong>
+                </div>
+              </section>
+
+              <section className="workspaces-section" style={{ marginTop: "24px" }}>
+                <div className="section-header">
+                  <div>
+                    <h2>Your AI Workspace</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      setNewAgentKeyResult(null);
+                      setNewAgentForm({
+                        name: "",
+                        platform: "chatgpt",
+                        agentId: "",
+                        description: "",
+                        workspaceId: selectedWorkspace ? String(selectedWorkspace.id) : "",
+                      });
+                      setShowConnectAgent(true);
+                    }}
+                  >
+                    <Plus size={15} /> Connect AI Agent
+                  </button>
+                </div>
+                {connectedAgents.length === 0 ? (
+                  <div className="empty-state">
+                    <Bot size={28} />
+                    <p>No AI agents connected yet. Click &ldquo;Connect AI Agent&rdquo; to link ChatGPT, Claude, or Antigravity.</p>
+                  </div>
+                ) : (
+                  <div className="agents-grid" style={{ marginBottom: 0 }}>
+                    {connectedAgents.slice(0, 6).map((agent) => {
+                      const targetWs =
+                        workspaces.find((ws) => (agent.workspace_ids || []).includes(ws.id)) ||
+                        selectedWorkspace ||
+                        null;
+                      return (
+                        <article
+                          key={`ov-${agent.agent_id}`}
+                          className="agent-connection-card"
+                          style={{ "--agent-accent": getPlatformAccent(agent.platform) }}
+                        >
+                          <div className="agent-connection-header">
+                            <div>
+                              <strong>{agent.name}</strong>
+                              <p className="muted activity-meta">
+                                {agent.platform_info?.label || agent.platform}
+                                {targetWs ? ` · ${targetWs.name}` : ""}
+                              </p>
+                            </div>
+                            <span className={`sync-badge ${integrationBadgeClass(agent.integration_level)}`}>
+                              {agent.integration_label || "Launch only"}
+                            </span>
+                          </div>
+                          <div className="agent-stats-row">
+                            <span>Contributed: <strong>{agent.memories_contributed ?? 0}</strong></span>
+                            <span>Retrieved: <strong>{agent.memories_retrieved ?? 0}</strong></span>
+                          </div>
+                          <p className="muted activity-meta">
+                            Last active: {formatTimestamp(agent.last_active_at || agent.last_sync_at) || "—"}
+                          </p>
+                          <div className="agent-card-actions">
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() => openAgentLauncher(agent, targetWs, "launch")}
+                            >
+                              <ExternalLink size={13} /> Open Project
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              onClick={() => openAgentLauncher(agent, targetWs, "handoff")}
+                            >
+                              <Search size={13} /> Retrieve Context
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <PeopleAiNetwork
+                agents={connectedAgents}
+                workspaces={workspaces}
+                currentUser={humanUser}
+                onOpenAgent={(agent) => {
+                  const targetWs =
+                    workspaces.find((ws) => (agent.workspace_ids || []).includes(ws.id)) ||
+                    selectedWorkspace ||
+                    null;
+                  openAgentLauncher(agent, targetWs, "handoff");
+                }}
+              />
+
+              <section className="workspaces-section" style={{ marginTop: "24px" }}>
+                <div className="section-header">
+                  <h2>Your Projects ({workspaces.length})</h2>
+                  <button type="button" className="secondary" onClick={() => handleNav("workspaces")}>
+                    Manage Projects
+                  </button>
+                </div>
+                {workspaces.length === 0 ? (
+                  <div className="empty-state">
+                    <p>No projects yet. Open Projects in the sidebar to create your first project.</p>
+                  </div>
+                ) : (
+                  <div className="workspaces-grid">
+                    {workspaces.map((ws) => (
+                      <article key={ws.workspace_id} className="workspace-card" onClick={() => handleWorkspaceSelect(ws)}>
+                        <div className="workspace-card-header">
+                          <h3>{ws.name}</h3>
+                          <span className="workspace-status">ID: {ws.id}</span>
+                        </div>
+                        <p className="workspace-desc">{ws.description || "Shared AI project"}</p>
+                        <div className="workspace-meta">
+                          <span>Your role: {ws.user_role}</span>
+                        </div>
+                        <button className="secondary workspace-enter" onClick={(e) => { e.stopPropagation(); handleWorkspaceSelect(ws); }}>
+                          Open Project
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          );
+        })()}
 
         {activeNav === "shared-memory" && (
           <>
@@ -2461,6 +2625,8 @@ function App() {
                   </button>
                 </div>
               )}
+
+              <MemoryKnowledgeGraph memories={memories} onSelectMemory={handleMemoryClick} />
 
               <div className="memory-list">
                 {(connectionStatus === "disconnected" || connectionStatus === "error") && !debouncedQuery.trim() && (
@@ -2996,8 +3162,8 @@ function App() {
             <section className="agent-activity-section" id="agent-activity">
               <div className="section-heading">
                 <div>
-                  <h2>Connected AI Agents by Project</h2>
-                  <p>Connect ChatGPT, Claude, Antigravity, or custom agents to a project. API keys are shown once on connect or rotation.</p>
+                  <span className="tb-micro-label">CONTROL CENTRE</span>
+                  <h2>Connected Agents &amp; Activity</h2>
                 </div>
                 <div className="header-actions">
                   <button
@@ -3025,21 +3191,41 @@ function App() {
               </div>
 
               {(() => {
-                const renderAgentCard = (agent, keyPrefix = "ag") => {
+                const renderAgentCard = (agent, keyPrefix = "ag", projectWorkspace = null) => {
                   const isOwner = Boolean(humanUser && agent.owner_human_user_id === humanUser.user_id);
                   const unattachedWorkspaces = workspaces.filter(
                     (ws) => !(agent.workspace_ids || []).includes(ws.id)
                   );
+                  const level = agent.integration_level || "launch_only";
+                  const levelLabel = agent.integration_label || "Launch only";
+                  const targetWs =
+                    projectWorkspace ||
+                    workspaces.find((ws) => (agent.workspace_ids || []).includes(ws.id)) ||
+                    selectedWorkspace ||
+                    null;
                   return (
-                    <article key={`${keyPrefix}-${agent.agent_id}`} className="agent-connection-card">
+                    <article
+                      key={`${keyPrefix}-${agent.agent_id}`}
+                      className="agent-connection-card"
+                      style={{ "--agent-accent": getPlatformAccent(agent.platform) }}
+                    >
                       <div className="agent-connection-header">
                         <div>
                           <strong>{agent.name}</strong>
-                          <p className="muted activity-meta">{agent.agent_id}</p>
+                          <p className="muted activity-meta">
+                            {agent.platform_info?.label || agent.platform} · {agent.agent_id}
+                          </p>
                         </div>
-                        <span className={`sync-badge ${agent.connection_status === "connected" ? "sync-synced" : "sync-failed"}`}>
-                          {agent.platform} · {agent.connection_status}
-                        </span>
+                        <div className="agent-badge-stack">
+                          <span className={`sync-badge ${integrationBadgeClass(level)}`}>
+                            {levelLabel}
+                          </span>
+                          {agent.sync_error_count > 0 && (
+                            <span className="muted activity-meta" style={{ color: "#fca5a5" }}>
+                              {agent.sync_error_count} sync failed
+                            </span>
+                          )}
+                        </div>
                       </div>
                       {(agent.owner_name || agent.owner_email) && (
                         <p className="muted activity-meta">
@@ -3054,10 +3240,33 @@ function App() {
                         Last active: {formatTimestamp(agent.last_active_at) || "—"}
                         {agent.last_sync_at ? ` · Last sync: ${formatTimestamp(agent.last_sync_at)}` : ""}
                       </p>
+                      <div className="agent-card-actions">
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => openAgentLauncher(agent, targetWs, "launch")}
+                        >
+                          <ExternalLink size={13} /> Open Project
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => openAgentLauncher(agent, targetWs, "handoff")}
+                        >
+                          <Search size={13} /> Retrieve Context
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => openAgentLauncher(agent, targetWs, "mcp")}
+                        >
+                          <Settings size={13} /> Manage Integration
+                        </button>
+                      </div>
                       {isOwner ? (
                         <>
                           <p className="muted activity-meta">
-                            API key is hashed after creation; click Rotate Key to generate and copy a new key.
+                            Key hashed after creation. Rotate to copy a new key.
                           </p>
                           <div className="profile-result-actions">
                             <button
@@ -3172,9 +3381,16 @@ function App() {
                           {wsAgents.length === 0 ? (
                             <p className="muted">No AI agents attached to this project yet. Use "+ Add to project..." on an unassigned agent below or click "Add Agent to Project".</p>
                           ) : (
-                            <div className="agents-grid" style={{ marginBottom: 0 }}>
-                              {wsAgents.map((a) => renderAgentCard(a, `ws-${ws.id}`))}
-                            </div>
+                            <>
+                              <ProjectConnectionGraph
+                                workspace={ws}
+                                agents={wsAgents}
+                                onSelectAgent={(agent) => openAgentLauncher(agent, ws, "launch")}
+                              />
+                              <div className="agents-grid" style={{ marginBottom: 0 }}>
+                                {wsAgents.map((a) => renderAgentCard(a, `ws-${ws.id}`, ws))}
+                              </div>
+                            </>
                           )}
                         </div>
                       );
@@ -3491,144 +3707,180 @@ function App() {
           </section>
         )}
 
-        {/* AI Collaboration view (with workspace selection when none is selected) */}
-        {activeNav === "ai-collaboration" && (() => {
-          const availableProjects = collabProjects.length > 0 ? collabProjects : workspaces;
-          if (!selectedWorkspace) {
-            return (
-              <section className="workspaces-section" id="ai-collaboration">
-                <div className="section-header">
-                  <div>
-                    <h2>Select a Project for AI Collaboration</h2>
-                    <p className="muted">
-                      Choose a workspace to view AI participants, shared conversations, handoffs, memories, and decisions.
-                    </p>
-                  </div>
-                  <div className="workspace-actions">
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={loadCollaborationProjects}
-                      disabled={collabProjectsLoading}
-                    >
-                      <RefreshCw size={16} className={collabProjectsLoading ? "spin" : ""} /> Refresh
-                    </button>
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() => { setProjectCreatedBanner(null); setShowWorkspaceCreate(true); }}
-                    >
-                      <Plus size={16} /> Create Project
-                    </button>
-                  </div>
-                </div>
-
-                {collabProjectsLoading && availableProjects.length === 0 ? (
-                  <div className="loading">
-                    <Loader2 size={20} className="spin" /> Loading projects&hellip;
-                  </div>
-                ) : availableProjects.length === 0 ? (
-                  <div className="empty-state">
-                    <MessageSquare size={32} />
-                    <p>No projects available yet. Create a project or accept a workspace invite to collaborate with AI agents.</p>
-                    <button type="button" className="secondary" onClick={() => handleNav("workspaces")}>
-                      Go to Projects
-                    </button>
-                  </div>
-                ) : (
-                  <div className="workspaces-grid">
-                    {availableProjects.map((ws) => (
-                      <article
-                        key={ws.workspace_id}
-                        className="workspace-card"
-                        onClick={() => handleSelectCollaborationWorkspace(ws)}
-                      >
-                        <div className="workspace-card-header">
-                          <h3>{ws.name}</h3>
-                          <span className="workspace-status">ID: {ws.id} · {ws.status}</span>
-                        </div>
-                        <p className="workspace-desc">{ws.description || "Shared AI project"}</p>
-                        <div className="workspace-meta">
-                          <span>Your role: {ws.user_role || ws.role || "member"}</span>
-                        </div>
-                        <button
-                          type="button"
-                          className="secondary workspace-enter"
-                          onClick={(e) => { e.stopPropagation(); handleSelectCollaborationWorkspace(ws); }}
-                        >
-                          Open AI Collaboration
-                        </button>
-                      </article>
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          }
-
-          return (
-            <div className="collab-view-wrapper" id="ai-collaboration">
-              <div className="collab-workspace-bar">
-                <div className="collab-workspace-select">
-                  <label htmlFor="collab-workspace-picker">Project Workspace:</label>
-                  <select
-                    id="collab-workspace-picker"
-                    value={selectedWorkspace.workspace_id}
-                    onChange={(e) => {
-                      const next = availableProjects.find((w) => w.workspace_id === e.target.value);
-                      if (next) handleSelectCollaborationWorkspace(next);
-                    }}
-                  >
-                    {!availableProjects.some((w) => w.workspace_id === selectedWorkspace.workspace_id) && (
-                      <option value={selectedWorkspace.workspace_id}>{selectedWorkspace.name}</option>
-                    )}
-                    {availableProjects.map((ws) => (
-                      <option key={ws.workspace_id} value={ws.workspace_id}>
-                        {ws.name} (ID: {ws.id})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => setSelectedWorkspace(null)}
-                >
-                  <Users size={15} /> All Projects
-                </button>
+        {/* Integrations capability matrix */}
+        {activeNav === "integrations" && (
+          <section className="workspaces-section" id="integrations">
+            <div className="section-header">
+              <div>
+                <h2>MCP &amp; Platform Integrations</h2>
+                <p className="muted">
+                  Connect compatible clients to TeamBrain&apos;s MCP server using OAuth 2.1 + PKCE or scoped Agent API Keys.
+                </p>
               </div>
-              <CollaborationDashboard
-                workspace={{
-                  ...selectedWorkspace,
-                  members: collabMembers,
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setNewAgentKeyResult(null);
+                  setShowConnectAgent(true);
                 }}
-                messages={collabMessages}
-                messagesTotal={collabMessagesTotal}
-                messagesOffset={collabMessagesOffset}
-                handoffs={collabHandoffs}
-                memories={collabMemories}
-                decisions={collabDecisions}
-                error={collabError}
-                busy={collabBusy}
-                newMessage={collabNewMessage}
-                recipient={collabRecipient}
-                messageType={collabMessageType}
-                newHandoff={collabNewHandoff}
-                sending={collabSending}
-                creatingHandoff={collabCreatingHandoff}
-                onSetNewMessage={setCollabNewMessage}
-                onSetRecipient={setCollabRecipient}
-                onSetMessageType={setCollabMessageType}
-                onSetNewHandoff={setCollabNewHandoff}
-                onSendMessage={handleSendCollabMessage}
-                onCreateHandoff={handleCreateCollabHandoff}
-                onUpdateHandoff={handleUpdateCollabHandoff}
-                onSaveMemory={handleSaveCollabMemory}
-                onRecordDecision={handleRecordCollabDecision}
-                onLoadMoreMessages={loadMoreCollaborationMessages}
-                onRefresh={() => loadCollaborationData(selectedWorkspace)}
-              />
+              >
+                <Plus size={15} /> Connect AI Agent
+              </button>
             </div>
+            <div className="tb-table-wrap">
+              <table className="tb-table">
+                <thead>
+                  <tr>
+                    <th>Platform</th>
+                    <th>Status</th>
+                    <th>Connection Method</th>
+                    <th>Auto-inject chat?</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>ChatGPT</strong></td>
+                    <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
+                    <td className="mono">OAuth 2.1 + PKCE · /api/mcp</td>
+                    <td>No — MCP tools or context handoff</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Claude</strong></td>
+                    <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
+                    <td className="mono">OAuth 2.1 + PKCE or Stdio</td>
+                    <td>No — MCP tools or context handoff</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Antigravity</strong></td>
+                    <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
+                    <td className="mono">python -m app.mcp_server</td>
+                    <td>No — MCP tools or context handoff</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Cursor</strong></td>
+                    <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
+                    <td className="mono">python -m app.mcp_server</td>
+                    <td>No — MCP tools or context handoff</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Custom Agents</strong></td>
+                    <td><span className="sync-badge integration-connected">Supported</span></td>
+                    <td className="mono">/api/agent/* · sdk/teambrain_client.py</td>
+                    <td>API / SDK driven</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Gemini</strong></td>
+                    <td><span className="sync-badge integration-launch">Planned / Custom API</span></td>
+                    <td className="mono">HTTP REST / Python SDK</td>
+                    <td>No</td>
+                  </tr>
+                  <tr>
+                    <td><strong>DeepSeek</strong></td>
+                    <td><span className="sync-badge integration-launch">Planned / Custom API</span></td>
+                    <td className="mono">HTTP REST / Python SDK</td>
+                    <td>No</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* Workspace Settings */}
+        {activeNav === "workspace-settings" && (() => {
+          const targetWs = selectedWorkspace || workspaces[0] || null;
+          const canEdit = targetWs && ["owner", "admin"].includes(targetWs.user_role);
+          return (
+            <section className="workspaces-section" id="workspace-settings">
+              <div className="section-header">
+                <div>
+                  <h2>Workspace Settings</h2>
+                  <p className="muted">
+                    {targetWs
+                      ? `Managing "${targetWs.name}" (Workspace ID: ${targetWs.id})`
+                      : "Select or create a project to manage its settings."}
+                  </p>
+                </div>
+              </div>
+              {!targetWs ? (
+                <div className="empty-state">
+                  <p>No projects available yet. Create one in Projects first.</p>
+                </div>
+              ) : (
+                <form
+                  className="context-panel"
+                  style={{ maxWidth: "620px" }}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSettingsBusy(true);
+                    setSettingsMsg(null);
+                    try {
+                      const updated = await updateWorkspace(targetWs.workspace_id, {
+                        name: settingsDraft.name.trim(),
+                        description: settingsDraft.description.trim(),
+                        status: settingsDraft.status,
+                      });
+                      setWorkspaces((prev) =>
+                        prev.map((ws) => (ws.workspace_id === targetWs.workspace_id ? { ...ws, ...updated } : ws))
+                      );
+                      if (selectedWorkspace?.workspace_id === targetWs.workspace_id) {
+                        setSelectedWorkspace((prev) => ({ ...prev, ...updated }));
+                      }
+                      setSettingsMsg("Workspace settings saved.");
+                    } catch (err) {
+                      setSettingsMsg(`Error: ${err.message}`);
+                    } finally {
+                      setSettingsBusy(false);
+                    }
+                  }}
+                >
+                  <div className="form-group">
+                    <label htmlFor="settings-name">Project Name</label>
+                    <input
+                      id="settings-name"
+                      type="text"
+                      value={settingsDraft.name}
+                      onChange={(e) => setSettingsDraft({ ...settingsDraft, name: e.target.value })}
+                      disabled={!canEdit || settingsBusy}
+                      required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="settings-desc">Description</label>
+                    <textarea
+                      id="settings-desc"
+                      rows={3}
+                      value={settingsDraft.description}
+                      onChange={(e) => setSettingsDraft({ ...settingsDraft, description: e.target.value })}
+                      disabled={!canEdit || settingsBusy}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="settings-status">Status</label>
+                    <select
+                      id="settings-status"
+                      value={settingsDraft.status}
+                      onChange={(e) => setSettingsDraft({ ...settingsDraft, status: e.target.value })}
+                      disabled={!canEdit || settingsBusy}
+                    >
+                      <option value="active">active</option>
+                      <option value="archived">archived</option>
+                    </select>
+                  </div>
+                  {settingsMsg && (
+                    <p className="muted" style={{ marginBottom: "10px" }}>{settingsMsg}</p>
+                  )}
+                  {canEdit ? (
+                    <button type="submit" className="primary" disabled={settingsBusy || !settingsDraft.name.trim()}>
+                      <Save size={15} /> {settingsBusy ? "Saving..." : "Save Changes"}
+                    </button>
+                  ) : (
+                    <p className="muted">Only workspace owners or admins can update project settings.</p>
+                  )}
+                </form>
+              )}
+            </section>
           );
         })()}
 
@@ -3967,8 +4219,26 @@ function App() {
           </div>
         )}
 
+        </div>
+
         {selectedMemory && (
           <MemoryDetailModal memory={selectedMemory} onClose={handleCloseDetail} onChanged={refreshMemories} />
+        )}
+
+        {launcherState && (
+          <ProjectAiLauncherModal
+            agent={launcherState.agent}
+            workspaces={workspaces}
+            initialWorkspace={launcherState.workspace}
+            initialTab={launcherState.tab}
+            onClose={() => setLauncherState(null)}
+            onLaunched={() => {
+              loadConnectedAgents();
+              if (selectedWorkspace) {
+                loadWorkspaceActivity(selectedWorkspace.workspace_id);
+              }
+            }}
+          />
         )}
       </main>
     </div>

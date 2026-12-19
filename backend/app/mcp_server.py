@@ -36,6 +36,7 @@ from app.models.agent_task import TASK_COMPLETED, TASK_FAILED, TASK_IN_PROGRESS,
 from app.security import Principal, effective_agent_id, get_principal
 from app.services import (
     capture_service,
+    idempotency_service,
     memory_service,
     task_service,
     workspace_service,
@@ -43,6 +44,7 @@ from app.services import (
 from app.services.collaboration_service import (
     CollaborationError,
     CollaborationNotFoundError,
+    build_project_handoff_context,
     complete_ai_handoff,
     create_ai_handoff,
     get_pending_handoffs,
@@ -533,6 +535,118 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["workspace_id", "title", "content"],
         },
     },
+    # ------------------------------------------------------------------
+    # Standardized Unified AI Workspace MCP tools
+    # ------------------------------------------------------------------
+    {
+        "name": "teambrain_save_memory",
+        "description": (
+            "Save reusable project knowledge (architecture, decisions, bug fixes, "
+            "failed approaches, implementation details, progress) to TeamBrain with "
+            "duplicate detection, conflict flagging, idempotency, and source attribution."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "Knowledge content to store."},
+                "title": {"type": "string", "description": "Short descriptive memory title."},
+                "workspace_id": {"type": "integer", "description": "Target workspace ID."},
+                "project_id": {"type": "integer", "description": "Alias for workspace_id."},
+                "category": {
+                    "type": "string",
+                    "description": "e.g. architecture, decision, requirement, technical_discovery, implementation, bug_fix, failed_approach, progress, instruction, documentation, discussion.",
+                },
+                "agent_id": {"type": "string", "description": "Source agent ID (optional when authenticated as an agent)."},
+                "related_task": {"type": "string", "description": "Optional related task reference."},
+                "task_ref": {"type": "string", "description": "Alias for related_task."},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags."},
+                "importance": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+                "visibility": {"type": "string", "enum": ["shared", "private"], "default": "shared"},
+                "idempotency_key": {"type": "string", "description": "Optional key preventing duplicate saves on retry."},
+                "allow_duplicate": {"type": "boolean", "default": False},
+                "metadata": {"type": "object", "description": "Additional structured metadata."},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "name": "teambrain_update_memory",
+        "description": (
+            "Update an existing authorized TeamBrain memory while preserving its "
+            "previous version history and actor attribution."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_id": {"type": "integer", "description": "ID of the memory to update."},
+                "content": {"type": "string", "description": "Updated memory content."},
+                "agent_id": {"type": "string", "description": "Acting agent ID."},
+            },
+            "required": ["memory_id", "content"],
+        },
+    },
+    {
+        "name": "teambrain_retrieve_context",
+        "description": (
+            "Retrieve concise, attributed project context from all authorized agents "
+            "before starting a task, including conflict and supersession notes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Task description or question."},
+                "workspace_id": {"type": "integer", "description": "Optional workspace ID."},
+                "project_id": {"type": "integer", "description": "Alias for workspace_id."},
+                "agent_id": {"type": "string", "description": "Requesting agent ID."},
+                "limit": {"type": "integer", "default": 8, "minimum": 1, "maximum": 50},
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "teambrain_record_progress",
+        "description": (
+            "Record completed and pending development progress for a project, optionally "
+            "capturing reusable findings into shared memory."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short milestone or progress title."},
+                "summary": {"type": "string", "description": "Summary of what was completed."},
+                "completed": {"type": "array", "items": {"type": "string"}, "description": "Completed items."},
+                "pending": {"type": "array", "items": {"type": "string"}, "description": "Remaining/pending items."},
+                "status": {
+                    "type": "string",
+                    "enum": ["started", "in_progress", "completed", "failed"],
+                    "default": "in_progress",
+                },
+                "findings": {"type": "array", "items": {"type": "string"}},
+                "workspace_id": {"type": "integer"},
+                "project_id": {"type": "integer"},
+                "task_ref": {"type": "string"},
+                "agent_id": {"type": "string"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "teambrain_get_project_overview",
+        "description": (
+            "Retrieve a concise, authorized project overview: description, architectural "
+            "decisions, shared memories, pending tasks, known bugs/failed fixes, conflicts, "
+            "and connected AI agents."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {"type": "integer", "description": "Target workspace ID."},
+                "project_id": {"type": "integer", "description": "Alias for workspace_id."},
+                "focus": {"type": "string", "description": "Optional task/topic focus for extra search hits."},
+                "limit": {"type": "integer", "default": 8, "minimum": 1, "maximum": 25},
+            },
+        },
+    },
 ]
 
 
@@ -583,37 +697,64 @@ def execute_tool(
     args = dict(arguments or {})
     human_user_id = principal.human_user_id if principal.is_human else None
 
-    if name == "teambrain_save_knowledge":
+    if name in ("teambrain_save_knowledge", "teambrain_save_memory"):
         content = (args.get("content") or "").strip()
         if not content:
             raise ValueError("content must not be empty")
-        workspace_id = args.get("workspace_id")
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
         _check_ws_perm(db, principal, workspace_id, "knowledge.create")
         agent_id = _resolve_agent(principal, args.get("agent_id"), db)
+        idem_key = (args.get("idempotency_key") or "").strip() or None
+        idem_actor = agent_id or human_user_id or "admin"
+        idem_payload = {
+            "content": content,
+            "title": args.get("title"),
+            "workspace_id": workspace_id,
+            "category": args.get("category"),
+            "visibility": args.get("visibility") or "shared",
+        }
+        if idem_key:
+            stored, conflict = idempotency_service.lookup(
+                db, "mcp.save_memory", idem_key, idem_actor, idem_payload
+            )
+            if conflict:
+                raise ValueError("idempotency_key already used with a different payload.")
+            if stored is not None:
+                return stored
         visibility = args.get("visibility") or "shared"
         if visibility not in ("shared", "private"):
             raise ValueError("visibility must be 'shared' or 'private'")
         metadata = dict(args.get("metadata") or {})
         metadata["visibility"] = visibility
-        if args.get("task_ref"):
-            metadata.setdefault("task_ref", args["task_ref"])
+        task_ref = args.get("task_ref") or args.get("related_task")
+        if task_ref:
+            metadata.setdefault("task_ref", task_ref)
+        if args.get("tags"):
+            metadata["tags"] = [str(t).strip().lower() for t in list(args["tags"]) if str(t).strip()][:20]
+        if args.get("importance"):
+            metadata["importance"] = str(args["importance"]).strip().lower()
         category = (args.get("category") or "").strip().lower() or None
         if category:
             metadata.setdefault("category", category)
         kind = category if category in {"people", "plan", "pref", "detail"} else None
+        duplicate_check = "skipped"
+        related_memories: list[dict[str, Any]] = []
         if not args.get("allow_duplicate"):
             check = memory_service.check_duplicate(
                 db, content, args.get("title"), agent_id, workspace_id=workspace_id, principal=principal
             )
+            duplicate_check = check["outcome"]
             if check["outcome"] == "duplicate":
                 existing = check["existing"]
                 return {
                     "status": "duplicate",
                     "duplicate": True,
+                    "duplicate_check": "duplicate",
                     "existing_memory_id": existing.get("db_id") or existing.get("id"),
                     "existing_memory": existing,
                     "similarity": check["metrics"],
                 }
+            related_memories = check.get("related") or []
         memory = memory_service.create_memory(
             db,
             content,
@@ -624,10 +765,27 @@ def execute_tool(
             human_user_id=human_user_id,
             workspace_id=workspace_id,
         )
-        return {
+        relationships: list[dict[str, Any]] = []
+        try:
+            from app.services import relationship_service
+
+            analysis = relationship_service.analyze_memory_best_effort(db, memory["id"], agent_id)
+            relationships.extend(analysis.get("created") or [])
+        except Exception:
+            pass
+        result = {
             "status": "saved" if memory["sync_status"] == "synced" else "sync_failed",
+            "duplicate_check": duplicate_check,
+            "related_memories": related_memories,
+            "relationships": relationships,
             "memory": memory,
         }
+        if idem_key:
+            idempotency_service.store(
+                db, "mcp.save_memory", idem_key, idem_actor, idem_payload,
+                200, result, resource_id=memory["id"],
+            )
+        return result
 
     if name == "teambrain_search_memory":
         query = (args.get("query") or "").strip()
@@ -648,11 +806,11 @@ def execute_tool(
         )
         return {"query": query, "workspace_id": workspace_id, "results": results}
 
-    if name == "teambrain_get_context":
+    if name in ("teambrain_get_context", "teambrain_retrieve_context"):
         question = (args.get("question") or "").strip()
         if not question:
             raise ValueError("question must not be empty")
-        workspace_id = args.get("workspace_id")
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
         _check_ws_perm(db, principal, workspace_id, "knowledge.read")
         agent_id = _resolve_agent(principal, args.get("agent_id"), db)
         limit = max(1, min(50, int(args.get("limit") or 8)))
@@ -667,7 +825,7 @@ def execute_tool(
         )
         return {"question": question, "workspace_id": workspace_id, **bundle}
 
-    if name == "teambrain_update_knowledge":
+    if name in ("teambrain_update_knowledge", "teambrain_update_memory"):
         memory_id = int(args["memory_id"])
         content = (args.get("content") or "").strip()
         if not content:
@@ -970,6 +1128,91 @@ def execute_tool(
             related_memory_ids=args.get("related_memory_ids"),
             proposing_agent_id=args.get("proposing_agent_id"),
             idempotency_key=args.get("idempotency_key"),
+        )
+
+    if name == "teambrain_record_progress":
+        title = (args.get("title") or "").strip()
+        if not title:
+            raise ValueError("title must not be empty")
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
+        _check_ws_perm(db, principal, workspace_id, "knowledge.create")
+        agent_id = _resolve_agent(principal, args.get("agent_id"), db)
+        completed = [str(i).strip() for i in list(args.get("completed") or []) if str(i).strip()]
+        pending = [str(i).strip() for i in list(args.get("pending") or []) if str(i).strip()]
+        summary = (args.get("summary") or "").strip()
+        lines: list[str] = []
+        if summary:
+            lines.append(summary)
+        if completed:
+            lines.append("Completed:\n" + "\n".join(f"- {item}" for item in completed))
+        if pending:
+            lines.append("Pending:\n" + "\n".join(f"- {item}" for item in pending))
+        if not lines:
+            lines.append(title)
+        content = "\n\n".join(lines)
+        metadata = {
+            "category": "progress",
+            "visibility": "shared",
+            "status": (args.get("status") or "in_progress").lower(),
+            "completed": completed,
+            "pending": pending,
+            "task_ref": args.get("task_ref"),
+        }
+        memory = memory_service.create_memory(
+            db,
+            content,
+            f"Progress: {title}",
+            agent_id,
+            kind="plan",
+            metadata=metadata,
+            human_user_id=human_user_id,
+            workspace_id=workspace_id,
+        )
+        task_dict = None
+        capture_results: list[dict[str, Any]] = []
+        if agent_id:
+            task = task_service.create_task(
+                db,
+                agent_id=agent_id,
+                title=title,
+                description=summary,
+                metadata={"workspace_id": workspace_id} if workspace_id is not None else {},
+                task_ref=args.get("task_ref"),
+                capture_enabled=True,
+            )
+            target_status = (args.get("status") or TASK_IN_PROGRESS).lower()
+            if target_status not in {TASK_STARTED, TASK_IN_PROGRESS, TASK_COMPLETED, TASK_FAILED}:
+                target_status = TASK_IN_PROGRESS
+            findings = list(args.get("findings") or [])
+            if findings:
+                capture_results = capture_service.capture_entries(
+                    db,
+                    agent_id,
+                    task,
+                    findings,
+                    source="mcp_record_progress",
+                    default_category="progress",
+                )
+                capture_service.apply_results_to_counters(task, capture_results)
+                task.capture_results = capture_results
+            task.status = target_status
+            task.summary = summary or content[:500]
+            db.commit()
+            db.refresh(task)
+            task_dict = task_service.task_to_dict(task)
+        return {"status": "recorded", "memory": memory, "task": task_dict, "capture_results": capture_results}
+
+    if name == "teambrain_get_project_overview":
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
+        if workspace_id is None:
+            raise ValueError("workspace_id (or project_id) is required")
+        return build_project_handoff_context(
+            db,
+            int(workspace_id),
+            principal,
+            target_agent_id=principal.agent_id if principal.is_agent else None,
+            focus=args.get("focus"),
+            limit=max(1, min(25, int(args.get("limit") or 8))),
         )
 
     raise KeyError(f"Unknown tool: {name}")

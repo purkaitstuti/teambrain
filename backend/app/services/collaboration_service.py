@@ -941,3 +941,326 @@ def record_project_decision(
         "memory_id": memory.get("id"),
         "created_at": memory.get("created_at"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Unified AI Workspace: project context handoff & launch tracking
+# ---------------------------------------------------------------------------
+
+def build_project_handoff_context(
+    db: Session,
+    workspace_id: int,
+    principal: Principal,
+    *,
+    target_agent_id: str | None = None,
+    focus: str | None = None,
+    limit: int = 8,
+) -> dict[str, Any]:
+    """Assemble concise, authorized project context for handing off to an AI platform.
+
+    Only returns workspace data and memories the authenticated principal is
+    authorized to read (private memories of other users/agents are excluded).
+    """
+    from app.models.workspace_task import WorkspaceTaskStatus
+    from app.services import agent_service, memory_service, relationship_service
+
+    workspace = get_workspace(db, workspace_id)
+    if workspace is None:
+        raise CollaborationNotFoundError("Workspace not found.")
+
+    if principal.is_agent:
+        require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
+    elif principal.is_human:
+        require_workspace_access(db, workspace_id, human_user_id=principal.human_user_id, permission="knowledge.read")
+    elif not principal.can_administer:
+        raise CollaborationError("Authentication required.")
+
+    limit = max(1, min(25, int(limit or 8)))
+
+    # Fetch authorized workspace memories (respects private visibility)
+    listed = memory_service.list_memories(
+        db, limit=60, workspace_id=workspace_id, principal=principal
+    )
+    all_memories = listed.get("memories") or []
+
+    # Annotate conflict/supersession states
+    db_ids = [m["db_id"] for m in all_memories if m.get("db_id")]
+    annotations = relationship_service.annotations_for_memories(db, db_ids) if db_ids else {}
+    conflicts: list[dict[str, Any]] = []
+    for m in all_memories:
+        ann = annotations.get(m.get("db_id")) or {}
+        if ann.get("conflict_warning"):
+            m["conflict_warning"] = ann["conflict_warning"]
+            conflicts.append({
+                "memory_id": m.get("db_id"),
+                "title": m.get("title"),
+                "source_attribution": m.get("source_attribution"),
+                "warning": ann["conflict_warning"],
+            })
+        if ann.get("superseded_by_id") is not None:
+            m["superseded_by_id"] = ann["superseded_by_id"]
+
+    # Partition into concise sections
+    decisions: list[dict[str, Any]] = []
+    failed_fixes: list[dict[str, Any]] = []
+    progress_updates: list[dict[str, Any]] = []
+    relevant_memories: list[dict[str, Any]] = []
+
+    for m in all_memories:
+        meta = m.get("metadata") or {}
+        cat = str(meta.get("category") or "").lower()
+        kind = str(m.get("kind") or "").lower()
+        if m.get("lifecycle_status") == "superseded":
+            continue
+        if kind == "decision" or cat in ("decision", "architecture") or meta.get("created_via") == "decision":
+            decisions.append(m)
+        elif cat in ("failed_approach", "bug_report", "bug_resolution", "unresolved_problem"):
+            failed_fixes.append(m)
+        elif cat in ("progress", "implementation"):
+            progress_updates.append(m)
+        else:
+            relevant_memories.append(m)
+
+    # If a specific focus query was provided, supplement with search_memories
+    focused_results: list[dict[str, Any]] = []
+    if focus and focus.strip():
+        try:
+            focused_results = memory_service.search_memories(
+                db,
+                focus.strip(),
+                limit,
+                principal.agent_id if principal.is_agent else None,
+                workspace_id=workspace_id,
+                principal=principal,
+                allow_local_fallback=True,
+            )
+        except Exception:
+            focused_results = []
+
+    # Workspace tasks (pending vs recently completed)
+    tasks_all = list(
+        db.scalars(
+            select(WorkspaceTask)
+            .where(WorkspaceTask.workspace_id == workspace_id)
+            .order_by(WorkspaceTask.updated_at.desc())
+            .limit(30)
+        ).all()
+    )
+    pending_tasks = []
+    completed_tasks = []
+    for t in tasks_all:
+        status_val = t.status.value if hasattr(t.status, "value") else str(t.status)
+        prio_val = t.priority.value if hasattr(t.priority, "value") else str(t.priority)
+        item = {
+            "id": t.id,
+            "task_id": t.task_id,
+            "title": t.title,
+            "description": (t.description or "")[:300],
+            "status": status_val,
+            "priority": prio_val,
+            "updated_at": t.updated_at.timestamp() if t.updated_at else None,
+        }
+        if status_val in (WorkspaceTaskStatus.COMPLETED.value, WorkspaceTaskStatus.CANCELLED.value):
+            completed_tasks.append(item)
+        else:
+            pending_tasks.append(item)
+
+    # Connected agents in this workspace
+    members = get_workspace_members(db, workspace_id)
+    connected_agents: list[dict[str, Any]] = []
+    target_agent_dict: dict[str, Any] | None = None
+    for m in members:
+        if not m.agent_id:
+            continue
+        agent = agent_repository.get_by_agent_id(db, m.agent_id)
+        if agent is None:
+            continue
+        ad = agent_service.agent_to_dict(agent, db)
+        ad["workspace_role"] = m.role
+        connected_agents.append(ad)
+        if target_agent_id and agent.agent_id == target_agent_id:
+            target_agent_dict = ad
+
+    if target_agent_id and target_agent_dict is None:
+        agent = agent_repository.get_by_agent_id(db, target_agent_id)
+        if agent is not None:
+            target_agent_dict = agent_service.agent_to_dict(agent, db)
+
+    # Build concise, copy-paste-ready handoff prompt
+    def _short(text: str | None, max_len: int = 260) -> str:
+        clean = " ".join((text or "").split())
+        return clean if len(clean) <= max_len else clean[: max_len - 3] + "..."
+
+    def _mem_line(m: dict[str, Any]) -> str:
+        title = m.get("title") or "Untitled"
+        src = m.get("source_attribution") or m.get("agent_id") or "TeamBrain"
+        conflict_tag = " [CONFLICT]" if m.get("conflict_warning") else ""
+        return f"- **{title}** ({src}){conflict_tag}: {_short(m.get('content') or m.get('text'))}"
+
+    lines = [
+        f"# TeamBrain Project Context: {workspace.name}",
+        f"Workspace ID: {workspace.id} (`{workspace.workspace_id}`)",
+    ]
+    if workspace.description:
+        lines.append(f"Description: {workspace.description}")
+    if target_agent_dict:
+        plat = (target_agent_dict.get("platform_info") or {}).get("label") or target_agent_dict.get("platform")
+        lines.append(f"Target AI Agent: {target_agent_dict['name']} ({plat}, integration: {target_agent_dict['integration_label']})")
+    if focus and focus.strip():
+        lines.append(f"Current Focus: {focus.strip()}")
+
+    if decisions:
+        lines.append("\n## Architectural & Technical Decisions")
+        lines.extend(_mem_line(m) for m in decisions[:limit])
+    if focused_results:
+        lines.append("\n## Most Relevant Context for Focus")
+        lines.extend(_mem_line(m) for m in focused_results[:limit])
+    if progress_updates:
+        lines.append("\n## Recent Implementation & Progress")
+        lines.extend(_mem_line(m) for m in progress_updates[:limit])
+    if pending_tasks:
+        lines.append("\n## Pending Tasks")
+        for t in pending_tasks[:limit]:
+            lines.append(f"- [{t['status']}/{t['priority']}] {t['title']}")
+    if failed_fixes:
+        lines.append("\n## Known Bugs & Failed Approaches (Avoid Repeating)")
+        lines.extend(_mem_line(m) for m in failed_fixes[:limit])
+    if relevant_memories:
+        lines.append("\n## Shared Project Memories")
+        lines.extend(_mem_line(m) for m in relevant_memories[:limit])
+    if conflicts:
+        lines.append("\n## Flagged Knowledge Conflicts")
+        for c in conflicts[:5]:
+            lines.append(f"- Memory #{c['memory_id']} ({c.get('title') or 'Untitled'}): {c['warning']}")
+
+    lines.append(
+        "\n---\n"
+        "When you reach a useful decision, bug fix, failed approach, or progress milestone, "
+        "save it back to TeamBrain using `teambrain_save_memory` (or tell me what to store) "
+        f"with `workspace_id={workspace.id}`."
+    )
+
+    handoff_prompt = "\n".join(lines)
+
+    # Record retrieval telemetry if caller is an agent
+    if principal.is_agent and principal.agent_id:
+        try:
+            agent_service.record_agent_activity(
+                db, principal.agent_id, retrieved=min(len(all_memories), limit)
+            )
+        except Exception:
+            pass
+
+    return {
+        "workspace": {
+            "id": workspace.id,
+            "workspace_id": workspace.workspace_id,
+            "name": workspace.name,
+            "description": workspace.description,
+            "status": workspace.status,
+        },
+        "target_agent": target_agent_dict,
+        "focus": focus.strip() if focus and focus.strip() else None,
+        "decisions": decisions[:limit],
+        "focused_memories": focused_results[:limit],
+        "progress_updates": progress_updates[:limit],
+        "relevant_memories": relevant_memories[:limit],
+        "known_bugs_and_failed_fixes": failed_fixes[:limit],
+        "pending_tasks": pending_tasks[:limit],
+        "completed_tasks": completed_tasks[:5],
+        "connected_agents": connected_agents,
+        "conflicts": conflicts,
+        "memory_count": len(all_memories),
+        "handoff_prompt": handoff_prompt,
+        "generated_at": utcnow().timestamp(),
+    }
+
+
+def record_ai_project_launch(
+    db: Session,
+    workspace_id: int,
+    principal: Principal,
+    agent_id: str,
+    *,
+    focus: str | None = None,
+    limit: int = 8,
+) -> dict[str, Any]:
+    """Prepare project context handoff for a chosen connected agent and record the launch."""
+    from app.observability import log_event
+    from app.services import agent_service
+
+    handoff = build_project_handoff_context(
+        db, workspace_id, principal, target_agent_id=agent_id, focus=focus, limit=limit
+    )
+    agent = agent_repository.get_by_agent_id(db, agent_id)
+    if agent is None:
+        raise CollaborationNotFoundError(f"Agent '{agent_id}' not found.")
+
+    # Verify the caller is authorized to launch this agent (owner, workspace member, self, or admin)
+    is_ws_member = get_membership(db, workspace_id, agent_id=agent_id) is not None
+    is_owner = principal.is_human and agent.owner_human_user_id == principal.human_user_id
+    is_self = principal.is_agent and principal.agent_id == agent_id
+    if not (principal.can_administer or is_ws_member or is_owner or is_self):
+        raise CollaborationError("Not authorized to launch this agent for the selected project.")
+
+    agent_dict = agent_service.agent_to_dict(agent, db)
+    platform_info = agent_dict["platform_info"]
+    integration_level = agent_dict["integration_level"]
+
+    # Determine honest launch mode
+    if agent_dict.get("has_mcp_connection"):
+        launch_mode = "mcp_connected_with_handoff"
+    elif platform_info.get("launch_url"):
+        launch_mode = "launch_with_handoff"
+    else:
+        launch_mode = "context_handoff"
+
+    # Record telemetry & workspace activity
+    try:
+        agent_service.record_agent_activity(db, agent_id)
+    except Exception:
+        pass
+    try:
+        actor_id = principal.human_user_id if principal.is_human else (principal.agent_id or "admin")
+        actor_kind = "human" if principal.is_human else ("agent" if principal.is_agent else "admin")
+        notification_service.emit_activity(
+            db,
+            workspace_id=workspace_id,
+            event_type="ai_project_launched",
+            actor_id=actor_id,
+            actor_kind=actor_kind,
+            title=f"Opened project in {platform_info['label']} ({agent.name})",
+            description=f"Prepared context handoff ({handoff['memory_count']} shared memories).",
+            extra_data={
+                "agent_id": agent.agent_id,
+                "platform": agent.platform,
+                "integration_level": integration_level,
+                "launch_mode": launch_mode,
+            },
+        )
+    except Exception:
+        pass
+    log_event(
+        "ai_workspace.launched",
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        platform=agent.platform,
+        launch_mode=launch_mode,
+    )
+
+    return {
+        "status": "prepared",
+        "workspace": handoff["workspace"],
+        "agent": agent_dict,
+        "launch": {
+            "platform": agent.platform,
+            "platform_label": platform_info["label"],
+            "launch_url": platform_info.get("launch_url"),
+            "launch_mode": launch_mode,
+            "mcp_supported": platform_info.get("mcp_supported", True),
+            "mcp_mode": platform_info.get("mcp_mode"),
+            "supports_auto_context_injection": False,
+            "instructions": platform_info.get("handoff_note"),
+        },
+        "handoff": handoff,
+    }
