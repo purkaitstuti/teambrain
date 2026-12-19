@@ -1,0 +1,16 @@
+node_modules
+frontend/node_modules
+frontend/dist
+backend/.venv
+backend/__pycache__
+**/__pycache__
+.pytest_cache
+backend/.pytest_cache
+.env
+.env.*
+!.env.example
+frontend/.env.local
+frontend_backup_supabase
+backend/teambrain.db
+*.pyc
+.git

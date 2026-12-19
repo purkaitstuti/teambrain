@@ -97,7 +97,9 @@ export default function GoogleLogin({ onLoggedIn, disabled = false, initialError
         const data = await humanGoogleLogin(accessToken);
         clearOAuthUrlParams();
         console.log("[GoogleLogin] TeamBrain token issued successfully. User:", data.user);
-        if (mounted && onLoggedInRef.current) {
+        // Call onLoggedIn even if React StrictMode ran cleanup while the request was in flight,
+        // otherwise the token is saved to storage but the UI stays on the landing page until refresh.
+        if (onLoggedInRef.current) {
           onLoggedInRef.current(data.user);
         }
       } catch (err) {
@@ -175,6 +177,9 @@ export default function GoogleLogin({ onLoggedIn, disabled = false, initialError
         provider: "google",
         options: {
           redirectTo: window.location.origin,
+          queryParams: {
+            prompt: "select_account",
+          },
         },
       });
       if (oauthErr) {

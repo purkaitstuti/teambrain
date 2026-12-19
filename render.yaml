@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: teambrain-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.0
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        sync: false
+      - key: TEAMBRAIN_ADMIN_PASSWORD_HASH
+        sync: false
+      - key: GENIFFY_API_KEY
+        sync: false
+      - key: TEAMBRAIN_ALLOW_UNAUTHENTICATED_DEV
+        value: "0"
+      - key: AI_ORCHESTRATION_ENABLED
+        value: "false"

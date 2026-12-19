@@ -102,10 +102,24 @@ async def workspace_not_found_handler(request, exc: WorkspaceNotFoundError):
 async def workspace_permission_handler(request, exc: WorkspacePermissionError):
     return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+def _allowed_origins() -> list[str]:
+    origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+    if frontend_url and frontend_url not in origins:
+        origins.append(frontend_url)
+    extra = os.getenv("CORS_ORIGINS", "")
+    for item in extra.split(","):
+        origin = item.strip().rstrip("/")
+        if origin and origin not in origins:
+            origins.append(origin)
+    return origins
+
+
 app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_allowed_origins(),
+    allow_origin_regex=os.getenv("CORS_ORIGIN_REGEX", "").strip() or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

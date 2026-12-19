@@ -8,3 +8,5 @@ __pycache__/
 *.db
 *.db-journal
 backend/alembic/versions/__pycache__/
+.vercel
+.env*
