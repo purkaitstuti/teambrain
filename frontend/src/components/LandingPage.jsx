@@ -393,7 +393,7 @@ export default function LandingPage({ onLoggedIn }) {
           <p className="login-note">
             Sign in with your Google account to access shared project memory, connected AI agents, and team workspaces.
           </p>
-          <GoogleLogin onLoggedIn={onLoggedIn} />
+          <GoogleLogin onLoggedIn={onLoggedIn} onError={() => setAuthModalOpen(true)} />
         </div>
       </div>
     </div>

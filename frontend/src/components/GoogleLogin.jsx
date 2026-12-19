@@ -54,15 +54,20 @@ function clearOAuthUrlParams() {
   }
 }
 
-export default function GoogleLogin({ onLoggedIn, disabled = false, initialError = "" }) {
+export default function GoogleLogin({ onLoggedIn, onError, disabled = false, initialError = "" }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialError);
   const exchangedTokenRef = useRef(null);
   const onLoggedInRef = useRef(onLoggedIn);
+  const onErrorRef = useRef(onError);
 
   useEffect(() => {
     onLoggedInRef.current = onLoggedIn;
   }, [onLoggedIn]);
+
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
 
   useEffect(() => {
     if (initialError) setError(initialError);
@@ -73,6 +78,7 @@ export default function GoogleLogin({ onLoggedIn, disabled = false, initialError
     if (callbackError) {
       console.error("[GoogleLogin] OAuth callback error:", callbackError);
       setError(callbackError);
+      onErrorRef.current?.(callbackError);
       clearOAuthUrlParams();
       return;
     }
@@ -107,10 +113,12 @@ export default function GoogleLogin({ onLoggedIn, disabled = false, initialError
         await signOutSupabase();
         clearOAuthUrlParams();
         console.error("[GoogleLogin] Token exchange failed:", err);
+        const msg = err.message || "Failed to complete Google sign-in.";
         if (mounted) {
-          setError(err.message || "Failed to complete Google sign-in.");
+          setError(msg);
           setLoading(false);
         }
+        onErrorRef.current?.(msg);
       }
     };
 
