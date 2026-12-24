@@ -1,6 +1,7 @@
 """Tests for Stage 2 & 3: MCP server tools and workspace/private memory isolation."""
 
 import pytest
+import re
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -27,6 +28,7 @@ class IsolatedFakeGeniffy:
         self.store.append(
             {
                 "id": self._next_id,
+                "external_id": external_id,
                 "text": text,
                 "about": title,
                 "kind": "detail",
@@ -36,7 +38,7 @@ class IsolatedFakeGeniffy:
         return {"source_id": source_id, "status": "learned"}
 
     def _match(self, query, item):
-        tokens = set(query.lower().split())
+        tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
         hay = f"{item.get('text') or ''} {item.get('about') or ''}".lower()
         return sum(1 for t in tokens if len(t) > 2 and t in hay)
 
@@ -126,6 +128,19 @@ def _setup_users_and_workspaces(db_setup):
         s.close()
 
 
+def test_detail_checks_authorization_before_provider_read(db_setup, fake_geniffy_iso, monkeypatch):
+    info = _setup_users_and_workspaces(db_setup)
+    client = TestClient(app)
+    u1 = client.post("/api/auth/login", json={"email": "u1@example.com", "password": "pass123456"}).json()["access_token"]
+    u2 = client.post("/api/auth/login", json={"email": "u2@example.com", "password": "pass123456"}).json()["access_token"]
+    created = client.post("/api/memories/", json={"text": "private info", "workspace_id": info["ws_shared_id"], "visibility": "private"}, headers={"Authorization": f"Bearer {u1}"}).json()
+    calls = []
+    monkeypatch.setattr(geniffy_service, "get_source_text", lambda source_id: calls.append(source_id) or "private info")
+    response = client.get(f"/api/memories/{created['db_id']}", headers={"Authorization": f"Bearer {u2}"})
+    assert response.status_code == 403
+    assert calls == []
+
+
 def test_workspace_and_private_isolation_without_workspace_param(db_setup, fake_geniffy_iso):
     info = _setup_users_and_workspaces(db_setup)
     client = TestClient(app)
@@ -183,6 +198,33 @@ def test_workspace_and_private_isolation_without_workspace_param(db_setup, fake_
     assert "Shared project decision omega" in ctx2["context"]
     assert "Secret billing key" not in ctx2["context"]
     assert "Private personal draft" not in ctx2["context"]
+
+    def mcp(name, arguments):
+        return client.post("/api/mcp", headers=h_a2, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }).json()
+
+    bundle = mcp("teambrain_get_context", {"question": "omega"})["result"]["structuredContent"]
+    assert bundle["context"] == "Shared project decision omega"
+    for hidden_id in (sec_id, priv_id):
+        denied = mcp("teambrain_get_history", {"memory_id": hidden_id})
+        assert denied["error"]["code"] == -32602 and "result" not in denied
+
+    shared = {"workspace_id": info["ws_shared_id"], "text": "Human approval omega"}
+    assert client.post("/api/memories/", json=shared, headers=h_u1).json()["status"] == "saved"
+    mixed = mcp("teambrain_get_context", {"question": "omega"})["result"]["structuredContent"]
+    assert {m["content"] for m in mixed["memories"]} == {"Human approval omega", "Shared project decision omega"}
+    assert any(m["human_user_id"] for m in mixed["memories"])
+
+    fake_geniffy_iso.fail_save = fake_geniffy_iso.fail_search = True
+    for visibility in ("shared", "private"):
+        draft = {**shared, "text": f"{visibility} draft omega", "visibility": visibility}
+        assert client.post("/api/memories/", json=draft, headers=h_u1).json()["status"] == "sync_failed"
+    recovery = mcp("teambrain_get_context", {"question": "omega"})["result"]["structuredContent"]
+    assert recovery["retrieval_status"] == "degraded"
+    assert recovery["context"] == "[Unsynced local recovery] shared draft omega"
+    fake_geniffy_iso.fail_save = fake_geniffy_iso.fail_search = False
 
     # Direct access to secret/private memory returns 403 for User 2
     assert client.get(f"/api/memories/{sec_id}", headers=h_u2).status_code == 403

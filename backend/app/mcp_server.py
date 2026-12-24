@@ -769,7 +769,7 @@ def execute_tool(
         try:
             from app.services import relationship_service
 
-            analysis = relationship_service.analyze_memory_best_effort(db, memory["id"], agent_id)
+            analysis = relationship_service.analyze_memory_best_effort(db, memory["id"], agent_id, principal=principal)
             relationships.extend(analysis.get("created") or [])
         except Exception:
             pass
@@ -791,7 +791,7 @@ def execute_tool(
         query = (args.get("query") or "").strip()
         if not query:
             raise ValueError("query must not be empty")
-        workspace_id = args.get("workspace_id")
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
         _check_ws_perm(db, principal, workspace_id, "knowledge.read")
         agent_id = _resolve_agent(principal, args.get("agent_id"), db)
         limit = max(1, min(50, int(args.get("limit") or 5)))
@@ -831,15 +831,17 @@ def execute_tool(
         if not content:
             raise ValueError("content must not be empty")
         record = memory_service.resolve_memory(db, memory_id)
-        if record is None:
+        requested_workspace = args.get("workspace_id", args.get("project_id"))
+        if record is None or (requested_workspace is not None and requested_workspace != record.workspace_id):
             raise MemoryNotFoundError(f"Memory {memory_id} not found")
         if not workspace_service.can_access_memory(
             db, record, principal=principal, permission="knowledge.update_own"
         ):
             raise HTTPException(status_code=403, detail="Not authorized to update this memory.")
         actor_agent_id = _resolve_agent(principal, args.get("agent_id"), db)
-        updated = memory_service.correct_memory(db, memory_id, content, actor_agent_id=actor_agent_id)
-        return {"status": "updated", "memory": updated}
+        updated = memory_service.correct_memory(db, memory_id, content,
+                                                None if principal.is_human else actor_agent_id, principal=principal)
+        return {"status": updated["status"], "memory": updated}
 
     if name == "teambrain_record_task":
         title = (args.get("title") or "").strip()
@@ -961,18 +963,13 @@ def execute_tool(
         return {"status": "reported", "memory": memory}
 
     if name == "teambrain_get_history":
-        workspace_id = args.get("workspace_id")
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
         _check_ws_perm(db, principal, workspace_id, "knowledge.read")
         memory_id = args.get("memory_id")
         if memory_id is not None:
-            record = memory_service.resolve_memory(db, int(memory_id))
-            if record is None:
-                raise MemoryNotFoundError(f"Memory {memory_id} not found")
-            if not workspace_service.can_access_memory(
-                db, record, principal=principal, permission="knowledge.read"
-            ):
-                raise HTTPException(status_code=403, detail="Not authorized to access this memory.")
-            return {"memory": memory_service.memory_to_dict(db, record, include_history=True)}
+            return {"memory": memory_service.get_memory_detail(
+                db, int(memory_id), principal=principal, workspace_id=workspace_id
+            )}
         limit = max(1, min(100, int(args.get("limit") or 20)))
         listed = memory_service.list_memories(
             db, limit=limit, workspace_id=workspace_id, principal=principal
@@ -997,7 +994,7 @@ def execute_tool(
         query = (args.get("query") or "").strip()
         if not query:
             raise ValueError("query must not be empty")
-        workspace_id = args.get("workspace_id")
+        workspace_id = args.get("workspace_id") if args.get("workspace_id") is not None else args.get("project_id")
         _check_ws_perm(db, principal, workspace_id, "knowledge.read")
         agent_id = _resolve_agent(principal, args.get("agent_id"), db)
         limit = max(1, min(50, int(args.get("limit") or 5)))

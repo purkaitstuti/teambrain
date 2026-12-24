@@ -124,13 +124,21 @@ def consolidation_to_dict(db: Session, item: Consolidation) -> dict:
         if record is None:
             sources.append({"id": memory_id, "missing": True})
         else:
-            summary = memory_service.memory_to_dict(db, record)
+            summary = memory_service._retrieval_record(db, record) if memory_service._retrievable(record) else {"id": memory_id, "unavailable": True}
             summary["deleted"] = record.deleted_at is not None
             sources.append(summary)
+    # Keep reviewed summaries as audit snapshots. Only display their excerpts
+    # while the authorized provider content still matches the snapshot.
+    verified = item.status != CONSOLIDATION_STALE and all(
+        source.get("content_source") == "geniffy"
+        and _content_hash(source["content"]) == (item.source_snapshot or {}).get(str(source["id"]), {}).get("content_hash")
+        for source in sources
+    )
     return {
         "id": item.id,
         "title": item.title,
-        "summary": item.summary,
+        "summary": item.summary if verified else "[Derived summary unavailable until sources are verified.]",
+        "retrieval_status": "available" if verified else "degraded",
         "status": item.status,
         "needs_review": bool(item.needs_review),
         "derived": True,
@@ -258,11 +266,14 @@ def list_consolidations(
     limit: int = 50,
     offset: int = 0,
     refresh: bool = True,
+    visibility_filter=None,
 ) -> tuple[list[Consolidation], int]:
     query = select(Consolidation).order_by(Consolidation.created_at.desc(), Consolidation.id.desc())
     if status:
         query = query.where(Consolidation.status == status)
     rows = list(db.scalars(query).all())
+    if visibility_filter is not None:
+        rows = [row for row in rows if visibility_filter(row)]
     total = len(rows)
     if refresh:
         for item in rows:

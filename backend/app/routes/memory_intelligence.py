@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.models.memory import Memory
 from app.models.memory_relationship import RELATIONSHIP_TYPES
 from app.security import Principal, effective_agent_id, get_principal, require_admin
 from app.services import consolidation_service, memory_service, relationship_service, workspace_service
@@ -54,14 +55,24 @@ def _actor(principal: Principal, supplied_agent_id: str | None) -> tuple[str | N
 
 
 def _check_memory_access(principal: Principal, db: Session, memory_id: int) -> object:
-    record = memory_service.resolve_memory(db, memory_id, include_deleted=True)
-    if record is None:
+    record = db.get(Memory, memory_id)
+    if record is None or not memory_service._retrievable(record):
         raise HTTPException(status_code=404, detail="Memory not found.")
-    if record.deleted_at is None and not workspace_service.can_access_memory(
+    if not workspace_service.can_access_memory(
         db, record, principal=principal, permission="knowledge.read"
     ):
         raise HTTPException(status_code=403, detail="Not authorized to access this memory.")
     return record
+
+
+def _visible_source(db: Session, principal: Principal, memory_id: int) -> bool:
+    record = db.get(Memory, memory_id)
+    return bool(record is not None and memory_service._retrievable(record)
+                and workspace_service.can_access_memory(db, record, principal=principal))
+
+
+def _visible_consolidation(db: Session, principal: Principal, item) -> bool:
+    return bool(item.source_memory_ids) and all(_visible_source(db, principal, memory_id) for memory_id in item.source_memory_ids)
 
 
 @router.get("/api/memories/{memory_id}/relationships")
@@ -75,7 +86,7 @@ def memory_relationships(
     rows = relationship_service.list_for_memory(db, memory_id, include_rejected=include_rejected)
     return {
         "memory_id": memory_id,
-        "relationships": [relationship_service.relationship_to_dict(db, r) for r in rows],
+        "relationships": [relationship_service.relationship_to_dict(db, r) for r in rows if _visible_source(db, principal, r.source_memory_id) and _visible_source(db, principal, r.target_memory_id)],
     }
 
 
@@ -91,7 +102,7 @@ def analyze_memory(
     if principal.is_agent and record.agent_id != principal.agent_id:
         raise HTTPException(status_code=403, detail="Agents may only analyze their own memories.")
     actor_agent_id = principal.agent_id if principal.is_agent else record.agent_id
-    result = relationship_service.analyze_memory_best_effort(db, memory_id, actor_agent_id)
+    result = relationship_service.analyze_memory_best_effort(db, memory_id, actor_agent_id, principal=principal)
     return {"memory_id": memory_id, **result}
 
 
@@ -102,6 +113,8 @@ def declare_relationship(
     principal: Principal = Depends(get_principal),
 ):
     agent_id, actor_kind, actor_label = _actor(principal, data.agent_id)
+    _check_memory_access(principal, db, data.source_memory_id)
+    _check_memory_access(principal, db, data.target_memory_id)
     try:
         rel, created = relationship_service.declare_relationship(
             db,
@@ -132,26 +145,18 @@ def list_all_relationships(
 ):
     if relationship_type and relationship_type not in RELATIONSHIP_TYPES:
         raise HTTPException(status_code=422, detail="Unknown relationship_type.")
-    if principal.is_agent:
-        # Agents see relationships they created or involving their memories.
-        rows, total = relationship_service.list_relationships(
-            db, status=status, rel_type=relationship_type, memory_id=memory_id,
-            agent_id=principal.agent_id, limit=limit, offset=offset,
-        )
-        if memory_id and total == 0:
-            rows, total = relationship_service.list_relationships(
-                db, status=status, rel_type=relationship_type, memory_id=memory_id,
-                limit=limit, offset=offset,
-            )
-    else:
-        rows, total = relationship_service.list_relationships(
-            db, status=status, rel_type=relationship_type, memory_id=memory_id,
-            limit=limit, offset=offset,
-        )
-    return {
-        "relationships": [relationship_service.relationship_to_dict(db, r) for r in rows],
-        "total": total,
-    }
+    def visible(row):
+        return (_visible_source(db, principal, row.source_memory_id)
+                and _visible_source(db, principal, row.target_memory_id))
+
+    filters = dict(status=status, rel_type=relationship_type, memory_id=memory_id,
+                   limit=limit, offset=offset, visibility_filter=visible)
+    rows, total = relationship_service.list_relationships(
+        db, agent_id=principal.agent_id if principal.is_agent else None, **filters
+    )
+    if principal.is_agent and memory_id and total == 0:
+        rows, total = relationship_service.list_relationships(db, **filters)
+    return {"relationships": [relationship_service.relationship_to_dict(db, r) for r in rows], "total": total}
 
 
 @router.post("/api/agent/consolidations")
@@ -161,6 +166,8 @@ def create_consolidation(
     principal: Principal = Depends(get_principal),
 ):
     agent_id, actor_kind, actor_label = _actor(principal, data.agent_id)
+    for memory_id in data.source_memory_ids:
+        _check_memory_access(principal, db, memory_id)
     try:
         item, created = consolidation_service.create_consolidation(
             db,
@@ -183,7 +190,10 @@ def list_all_consolidations(
     db: Session = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
-    rows, total = consolidation_service.list_consolidations(db, status=status, limit=limit, offset=offset)
+    rows, total = consolidation_service.list_consolidations(
+        db, status=status, limit=limit, offset=offset,
+        visibility_filter=lambda row: _visible_consolidation(db, principal, row),
+    )
     return {
         "consolidations": [consolidation_service.consolidation_to_dict(db, r) for r in rows],
         "total": total,
@@ -197,7 +207,7 @@ def get_one_consolidation(
     principal: Principal = Depends(get_principal),
 ):
     item = consolidation_service.get_consolidation(db, consolidation_id)
-    if item is None:
+    if item is None or not _visible_consolidation(db, principal, item):
         raise HTTPException(status_code=404, detail="Consolidation not found.")
     consolidation_service.refresh_staleness(db, item)
     return consolidation_service.consolidation_to_dict(db, item)
@@ -216,9 +226,9 @@ def review_queue(
         db, status="stale", limit=50, offset=0
     )
     return {
-        "relationships": queue["relationships"],
-        "consolidations": [consolidation_service.consolidation_to_dict(db, c) for c in consolidations],
-        "stale_consolidations": [consolidation_service.consolidation_to_dict(db, c) for c in stale],
+        "relationships": [r for r in queue["relationships"] if _visible_source(db, principal, r["source_memory_id"]) and _visible_source(db, principal, r["target_memory_id"])],
+        "consolidations": [consolidation_service.consolidation_to_dict(db, c) for c in consolidations if _visible_consolidation(db, principal, c)],
+        "stale_consolidations": [consolidation_service.consolidation_to_dict(db, c) for c in stale if _visible_consolidation(db, principal, c)],
     }
 
 
@@ -229,6 +239,9 @@ def review_relationship(
     db: Session = Depends(get_db),
     principal: Principal = Depends(require_admin),
 ):
+    existing = relationship_service.get_relationship(db, relationship_id)
+    if existing is None or not (_visible_source(db, principal, existing.source_memory_id) and _visible_source(db, principal, existing.target_memory_id)):
+        raise HTTPException(status_code=404, detail="Relationship not found.")
     try:
         rel = relationship_service.review_relationship(
             db, relationship_id, data.decision, principal.username or "admin", data.reason
@@ -249,6 +262,9 @@ def review_consolidation(
 ):
     if data.decision == "resolve":
         raise HTTPException(status_code=400, detail="Consolidations are approved or rejected, not resolved.")
+    existing = consolidation_service.get_consolidation(db, consolidation_id)
+    if existing is None or not _visible_consolidation(db, principal, existing):
+        raise HTTPException(status_code=404, detail="Consolidation not found.")
     try:
         item = consolidation_service.review_consolidation(
             db, consolidation_id, data.decision, principal.username or "admin", data.reason

@@ -260,9 +260,13 @@ def list_activity(
     workspace_id: int,
     limit: int = 50,
     offset: int = 0,
+    visibility_filter=None,
 ) -> tuple[list[ActivityEvent], int]:
     """List activity events for a workspace feed."""
     query = select(ActivityEvent).where(ActivityEvent.workspace_id == workspace_id)
+    if visibility_filter is not None:
+        rows = [e for e in db.scalars(query.order_by(ActivityEvent.created_at.desc())) if visibility_filter(e)]
+        return rows[offset:offset + limit], len(rows)
     count_query = select(func.count()).select_from(ActivityEvent).where(ActivityEvent.workspace_id == workspace_id)
 
     total = db.scalar(count_query) or 0

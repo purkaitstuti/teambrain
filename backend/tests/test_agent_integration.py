@@ -239,14 +239,14 @@ def test_sync_failure_is_reported_and_record_persisted(client, fake_geniffy2):
 
 def test_geniffy_unavailable_context_and_search_return_502(client, fake_geniffy2):
     _register(client, AGENT_A)
-    fake_geniffy2.fail_context = True
+    fake_geniffy2.fail_search = True
     response = client.post(
         "/api/agent/context", json={"agent_id": "agent-a", "task": "anything at all"}
     )
     assert response.status_code == 502, response.text
     assert "Geniffy" in response.json()["detail"]
 
-    fake_geniffy2.fail_context = False
+    fake_geniffy2.fail_search = False
     fake_geniffy2.fail_search = True
     response = client.get(
         "/api/agent/search", params={"agent_id": "agent-a", "query": "anything"}

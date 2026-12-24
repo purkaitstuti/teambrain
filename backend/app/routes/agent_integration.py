@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.models.memory import Memory
 from app.security import Principal, effective_agent_id, get_principal
 from app.services import idempotency_service, memory_service, workspace_service
 
@@ -107,31 +108,19 @@ def agent_context(
     agent_id = effective_agent_id(principal, data.agent_id)
     _check_workspace_perm(db, principal, data.workspace_id, "knowledge.read")
     try:
-        context = memory_service.get_context(
-            db, data.task, agent_id, limit=data.limit, workspace_id=data.workspace_id, principal=principal
-        )
-        memories = memory_service.search_memories(
-            db, data.task, data.limit, agent_id, workspace_id=data.workspace_id, principal=principal
+        bundle = memory_service.get_context_bundle(
+            db, data.task, agent_id, limit=data.limit, workspace_id=data.workspace_id, principal=principal, allow_local_fallback=False
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         print("GENIFFY CONTEXT ERROR:", type(error).__name__)
         raise HTTPException(status_code=502, detail="Geniffy context retrieval failed.") from error
-    notes: list[str] = []
-    try:
-        from app.services import relationship_service
-
-        notes = relationship_service.context_notes(db, memories)
-    except Exception as error:
-        print("CONTEXT NOTES UNAVAILABLE:", type(error).__name__)
     return {
         "agent_id": agent_id,
         "task": data.task,
         "project": data.project,
-        "context": context,
-        "memories": memories,
-        "knowledge_state_notes": notes,
+        **bundle,
     }
 
 
@@ -262,6 +251,11 @@ def save_knowledge(
             for dep_id in data.depends_on_memory_ids or []:
                 declared.append((dep_id, REL_DEPENDS_ON))
             for other_id, rel_type in declared:
+                other = db.get(Memory, other_id)
+                if (other is None or not memory_service._retrievable(other)
+                        or other.workspace_id != workspace_id
+                        or not workspace_service.can_access_memory(db, other, principal=principal)):
+                    continue
                 rel, _created = relationship_service.declare_relationship(
                     db,
                     memory["id"],
@@ -273,7 +267,7 @@ def save_knowledge(
                     explanation=f"Explicitly declared by submitting agent {agent_id}.",
                 )
                 intelligence.append(relationship_service.relationship_to_dict(db, rel))
-            analysis = relationship_service.analyze_memory_best_effort(db, memory["id"], agent_id)
+            analysis = relationship_service.analyze_memory_best_effort(db, memory["id"], agent_id, principal=principal)
             intelligence.extend(analysis.get("created") or [])
             if analysis.get("warnings"):
                 intelligence.append({"warnings": analysis["warnings"]})

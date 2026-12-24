@@ -24,6 +24,8 @@ from app.models.background_job import (
     JOB_COMPLETED,
     JOB_FAILED,
     JOB_GENIFFY_SYNC,
+    JOB_GENIFFY_DELETE,
+    JOB_GENIFFY_CORRECT,
     JOB_PENDING,
     JOB_RUNNING,
     BackgroundJob,
@@ -115,6 +117,22 @@ def enqueue_memory_sync(db: Session, memory_id: int, *, actor_id: str | None = N
         return None
 
 
+def enqueue_deferred_deletion(db: Session, memory_id: int, *, actor_id: str | None = None) -> BackgroundJob | None:
+    """Enqueue a deferred Geniffy deletion job (deduplicated)."""
+    try:
+        return enqueue(
+            db,
+            JOB_GENIFFY_DELETE,
+            {"memory_id": memory_id},
+            dedupe_key=f"geniffy_delete:memory:{memory_id}",
+            actor_id=actor_id,
+        )
+    except Exception:
+        db.rollback()
+        log_event("job.enqueue_failed", level=40, job_type=JOB_GENIFFY_DELETE, memory_id=memory_id, actor_id=actor_id or "")
+        return None
+
+
 def enqueue_stale_sync_jobs(db: Session, *, older_than_seconds: int = 120, limit: int = 100) -> int:
     """Enqueue sync jobs for memories stuck pending/failed too long."""
     cutoff = utcnow() - timedelta(seconds=older_than_seconds)
@@ -123,6 +141,12 @@ def enqueue_stale_sync_jobs(db: Session, *, older_than_seconds: int = 120, limit
             select(Memory)
             .where(
                 Memory.deleted_at.is_(None),
+                func.coalesce(Memory.extra_metadata["deletion_pending"].as_boolean(), False).is_(False),
+                func.coalesce(Memory.extra_metadata["correction_pending"].as_boolean(), False).is_(False),
+                Memory.extra_metadata["_geniffy_migration"]["state"].as_string().is_(None),
+                Memory.extra_metadata["external_id"].as_string().is_not(None),
+                Memory.lifecycle_status != "superseded",
+                Memory.last_sync_at.is_(None),
                 Memory.sync_status.in_([SYNC_PENDING, SYNC_FAILED]),
                 Memory.updated_at <= cutoff,
                 Memory.geniffy_source_id.is_(None),
@@ -137,6 +161,32 @@ def enqueue_stale_sync_jobs(db: Session, *, older_than_seconds: int = 120, limit
         if enqueue_memory_sync(db, memory.id) is not None:
             count += 1
     return count
+
+
+def enqueue_pending_deletions(db: Session) -> int:
+    """Restore deletion jobs from durable intent, including exhausted jobs."""
+    ids = list(db.scalars(select(Memory.id).where(
+        Memory.deleted_at.is_(None),
+        Memory.extra_metadata["deletion_pending"].as_boolean().is_(True),
+    )).all())
+    return sum(enqueue_deferred_deletion(db, memory_id) is not None for memory_id in ids)
+
+
+def enqueue_correction(db: Session, memory_id: int, revision: int):
+    return enqueue(db, JOB_GENIFFY_CORRECT, {"memory_id": memory_id, "revision": revision},
+                   dedupe_key=f"geniffy_correct:{memory_id}:{revision}")
+
+
+def enqueue_pending_corrections(db: Session):
+    rows = db.execute(select(Memory.id, Memory.extra_metadata["correction_revision"].as_integer()).where(
+        Memory.deleted_at.is_(None),
+        Memory.lifecycle_status != "superseded",
+        Memory.extra_metadata["correction_pending"].as_boolean().is_(True),
+        func.coalesce(Memory.extra_metadata["deletion_pending"].as_boolean(), False).is_(False),
+    )).all()
+    for memory_id, revision in rows:
+        if revision is not None:
+            enqueue_correction(db, memory_id, revision)
 
 
 def _expire_stale_leases(db: Session) -> None:
@@ -263,7 +313,32 @@ def _run_geniffy_sync(db: Session, payload: dict) -> dict:
     return {"memory_id": memory_id, "sync_status": result.get("sync_status")}
 
 
-_HANDLERS = {JOB_GENIFFY_SYNC: _run_geniffy_sync}
+def _run_geniffy_delete(db, payload):
+    from app.services.memory_service import delete_memory, resolve_memory, MemoryNotFoundError
+
+    memory_id = payload.get('memory_id')
+    if not isinstance(memory_id, int):
+        raise ValueError('geniffy_delete payload requires integer memory_id')
+    record = resolve_memory(db, memory_id, include_deleted=True)
+    if record is None:
+        raise MemoryNotFoundError(f'Memory {memory_id} not found')
+    if record.deleted_at is not None:
+        return {'memory_id': memory_id, 'status': 'already_deleted'}
+    result = delete_memory(db, memory_id)
+    if result.get('status') != 'deleted':
+        raise RuntimeError('Geniffy deletion still %s: deferred' % result.get('status'))
+    return {'memory_id': memory_id, 'status': result.get('status')}
+
+def _run_correction(db, payload):
+    from app.services.memory_service import resume_correction
+
+    if not resume_correction(db, payload["memory_id"], payload["revision"]):
+        raise RuntimeError("Geniffy correction awaiting verification")
+    return payload
+
+
+_HANDLERS = {JOB_GENIFFY_SYNC: _run_geniffy_sync, JOB_GENIFFY_DELETE: _run_geniffy_delete,
+             JOB_GENIFFY_CORRECT: _run_correction}
 
 
 def process_due_jobs(db: Session, *, worker_id: str | None = None, max_jobs: int = 10) -> dict:
@@ -342,6 +417,8 @@ async def run_worker_loop(poll_seconds: float | None = None) -> None:
             db = get_session_factory()()
             try:
                 enqueue_stale_sync_jobs(db, older_than_seconds=stale_seconds)
+                enqueue_pending_deletions(db)
+                enqueue_pending_corrections(db)
                 summary = process_due_jobs(db, worker_id=worker_id, max_jobs=20)
                 if summary["processed"]:
                     log_event("job.worker_batch", worker_id=worker_id, **summary)

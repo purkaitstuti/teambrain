@@ -142,7 +142,7 @@ def test_detail_by_database_id(client, fake_geniffy):
     assert response.status_code == 404
 
 
-def test_search_enrichment_backfills_unmatched_geniffy_result(client, fake_geniffy, db_setup):
+def test_search_excludes_unmatched_geniffy_result(client, fake_geniffy, db_setup):
     fake_geniffy.search_results = [
         {
             "id": 555,
@@ -154,21 +154,16 @@ def test_search_enrichment_backfills_unmatched_geniffy_result(client, fake_genif
         }
     ]
     first = client.get("/api/memories/search?query=legacy").json()["results"]
-    assert len(first) == 1
-    assert first[0]["db_id"] is not None
-    assert first[0]["text"] == "Pre-existing Geniffy memory"
-
-    second = client.get("/api/memories/search?query=legacy").json()["results"]
-    assert second[0]["db_id"] == first[0]["db_id"]
+    assert first == []
 
     session = db_setup["factory"]()
     try:
-        assert session.scalar(select(Memory).where(Memory.geniffy_id == 555)) is not None
+        assert session.scalar(select(Memory).where(Memory.geniffy_id == 555)) is None
     finally:
         session.close()
 
 
-def test_search_matches_local_record_and_backfills_geniffy_id(client, fake_geniffy, db_setup):
+def test_search_matches_local_record_without_guessing_geniffy_id(client, fake_geniffy, db_setup):
     created = client.post("/api/memories/", json={"text": "local memory"}).json()
     row = _get_row(db_setup, created["db_id"])
     source_hash = row.geniffy_source_id
@@ -185,14 +180,14 @@ def test_search_matches_local_record_and_backfills_geniffy_id(client, fake_genif
     ]
     results = client.get("/api/memories/search?query=local").json()["results"]
     assert results[0]["db_id"] == created["db_id"]
-    assert _get_row(db_setup, created["db_id"]).geniffy_id == 777
+    assert _get_row(db_setup, created["db_id"]).geniffy_id is None
 
 
-def test_context_passthrough(client, fake_geniffy, make_agent):
+def test_context_does_not_pass_through_unfiltered_provider_context(client, fake_geniffy, make_agent):
     make_agent()
     response = client.get("/api/memories/context?question=what+do+we+know&agent_id=agent-1")
     assert response.status_code == 200
-    assert response.json()["context"] == "fake geniffy context"
+    assert response.json()["context"] == ""
 
 
 def test_correction_records_history_and_syncs(client, fake_geniffy, db_setup):
@@ -269,6 +264,8 @@ def test_deletion_geniffy_failure_retains_active_record(client, fake_geniffy, db
     response = client.delete(f"/api/memories/{db_id}")
     assert response.status_code == 502
 
+    retained = _get_row(db_setup, db_id)
+    assert retained.deleted_at is None and retained.sync_status == "failed"
+    assert retained.extra_metadata["deletion_pending"] is True
     listing = client.get("/api/memories/").json()
-    assert listing["total"] == 1
-    assert listing["memories"][0]["sync_status"] == "failed"
+    assert listing["total"] == 0

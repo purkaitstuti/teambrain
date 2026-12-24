@@ -986,18 +986,21 @@ def build_project_handoff_context(
     # Annotate conflict/supersession states
     db_ids = [m["db_id"] for m in all_memories if m.get("db_id")]
     annotations = relationship_service.annotations_for_memories(db, db_ids) if db_ids else {}
+    visible_ids = set(db_ids)
     conflicts: list[dict[str, Any]] = []
     for m in all_memories:
         ann = annotations.get(m.get("db_id")) or {}
-        if ann.get("conflict_warning"):
-            m["conflict_warning"] = ann["conflict_warning"]
+        if m.get("superseded_by_id") not in visible_ids:
+            m["superseded_by_id"] = None
+        if any(other in visible_ids for other in ann.get("contradicts", [])):
+            m["conflict_warning"] = "A retrieved memory may contradict another retrieved memory."
             conflicts.append({
                 "memory_id": m.get("db_id"),
                 "title": m.get("title"),
                 "source_attribution": m.get("source_attribution"),
-                "warning": ann["conflict_warning"],
+                "warning": m["conflict_warning"],
             })
-        if ann.get("superseded_by_id") is not None:
+        if ann.get("superseded_by_id") in visible_ids:
             m["superseded_by_id"] = ann["superseded_by_id"]
 
     # Partition into concise sections
@@ -1023,6 +1026,7 @@ def build_project_handoff_context(
 
     # If a specific focus query was provided, supplement with search_memories
     focused_results: list[dict[str, Any]] = []
+    retrieval_status = listed["retrieval_status"]
     if focus and focus.strip():
         try:
             focused_results = memory_service.search_memories(
@@ -1034,8 +1038,10 @@ def build_project_handoff_context(
                 principal=principal,
                 allow_local_fallback=True,
             )
+            if any(m["retrieval_status"] != "available" for m in focused_results):
+                retrieval_status = "degraded"
         except Exception:
-            focused_results = []
+            retrieval_status = "degraded"
 
     # Workspace tasks (pending vs recently completed)
     tasks_all = list(
@@ -1095,6 +1101,8 @@ def build_project_handoff_context(
         title = m.get("title") or "Untitled"
         src = m.get("source_attribution") or m.get("agent_id") or "TeamBrain"
         conflict_tag = " [CONFLICT]" if m.get("conflict_warning") else ""
+        if m.get("retrieval_status") != "available":
+            conflict_tag += " [Unsynced local recovery]" if m.get("content_source") == "local_fallback" else " [Content unavailable]"
         return f"- **{title}** ({src}){conflict_tag}: {_short(m.get('content') or m.get('text'))}"
 
     lines = [
@@ -1171,6 +1179,7 @@ def build_project_handoff_context(
         "connected_agents": connected_agents,
         "conflicts": conflicts,
         "memory_count": len(all_memories),
+        "retrieval_status": retrieval_status,
         "handoff_prompt": handoff_prompt,
         "generated_at": utcnow().timestamp(),
     }

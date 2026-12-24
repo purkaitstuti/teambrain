@@ -4,8 +4,8 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_, select, update
+from geniffy import NotFoundError
 from sqlalchemy.orm import Session
 
 from app.models.agent import utcnow
@@ -122,7 +122,9 @@ def memory_to_dict(db: Session, memory: Memory, include_history: bool = False) -
         "workspace_id": memory.workspace_id,
         "visibility": ((memory.extra_metadata or {}).get("visibility") or "shared"),
         "labels": labels,
-        "metadata": memory.extra_metadata or {},
+        "metadata": {k: v for k, v in (memory.extra_metadata or {}).items()
+                     if k not in ("_correction_audit", "_deletion_audit")},
+        "correction_pending": bool((memory.extra_metadata or {}).get("correction_pending")),
         "lifecycle_status": getattr(memory, "lifecycle_status", "current") or "current",
         "superseded_by_id": getattr(memory, "superseded_by_id", None),
         "sync_status": memory.sync_status,
@@ -134,6 +136,7 @@ def memory_to_dict(db: Session, memory: Memory, include_history: bool = False) -
         "updated_at": _epoch(memory.updated_at),
     }
     if include_history:
+        audit = (memory.extra_metadata or {}).get("_correction_audit", {})
         result["history"] = [
             {
                 "text": entry.new_content,
@@ -141,6 +144,8 @@ def memory_to_dict(db: Session, memory: Memory, include_history: bool = False) -
                 "agent_id": entry.actor_agent_id,
                 "learned_at": _epoch(entry.created_at),
                 "status": "corrected",
+                "content_source": "audit",
+                **audit.get(str(entry.id), {}),
             }
             for entry in memory_repository.list_history(db, memory.id)
         ]
@@ -208,73 +213,15 @@ def _mark_synced(db: Session, memory: Memory) -> Memory:
 
 
 def resolve_memory(db: Session, memory_id: int, include_deleted: bool = False) -> Memory | None:
-    record = memory_repository.get_by_id(db, memory_id, include_deleted=include_deleted)
-    if record is not None:
-        return record
-    record = memory_repository.get_by_geniffy_id(db, memory_id)
-    if record is not None:
-        return record
-    if include_deleted:
-        return memory_repository.get_by_id(db, memory_id, include_deleted=True)
-    return None
+    # Public and job identifiers are always logical TeamBrain IDs.
+    return memory_repository.get_by_id(db, memory_id, include_deleted=include_deleted)
 
 
-def _backfill_from_geniffy_dict(db: Session, item: dict) -> Memory | None:
-    text = item.get("text") or item.get("content")
-    if not text:
-        return None
-    source = item.get("source") or {}
-    source_id = source.get("id") if isinstance(source, dict) else None
-    geniffy_id = item.get("id") if isinstance(item.get("id"), int) else None
-    labels = source.get("labels") if isinstance(source, dict) else None
-    agent_id = None
-    if isinstance(labels, dict) and labels.get("agent_id"):
-        if agent_repository.get_by_agent_id(db, labels["agent_id"]) is not None:
-            agent_id = labels["agent_id"]
-    memory = Memory(
-        title=item.get("about") or source.get("title") if isinstance(source, dict) else item.get("about"),
-        content=text,
-        kind=item.get("kind"),
-        agent_id=agent_id,
-        geniffy_id=geniffy_id,
-        geniffy_source_id=str(source_id) if source_id is not None else None,
-        extra_metadata={"backfilled_from_geniffy": True},
-        sync_status=SYNC_SYNCED,
-        sync_attempts=1,
-        last_sync_at=utcnow(),
-    )
-    try:
-        return memory_repository.create(db, memory)
-    except IntegrityError:
-        db.rollback()
-        existing = None
-        if geniffy_id is not None:
-            existing = memory_repository.get_by_geniffy_id(db, geniffy_id)
-        if existing is None and source_id is not None:
-            existing = memory_repository.get_by_geniffy_source_id(db, str(source_id))
-        return existing
-
-
-def _resolve_or_backfill(db: Session, memory_id: int) -> Memory:
-    record = resolve_memory(db, memory_id)
-    if record is not None:
-        return record
-    deleted = memory_repository.get_by_id(db, memory_id, include_deleted=True)
-    if deleted is not None and deleted.deleted_at is not None:
-        raise MemoryNotFoundError(f"Memory {memory_id} not found")
-    try:
-        detail = geniffy_service.get_memory(memory_id)
-    except Exception as error:
-        if "not found" in str(error).lower() or "404" in str(error):
-            raise MemoryNotFoundError(f"Memory {memory_id} not found") from error
-        raise GeniffySyncError(_safe_error(error)) from error
-    item = jsonable_encoder(detail)
-    if isinstance(item, dict):
-        item.setdefault("id", memory_id)
-    record = _backfill_from_geniffy_dict(db, item) if isinstance(item, dict) else None
-    if record is None:
-        raise MemoryNotFoundError(f"Memory {memory_id} not found")
-    return record
+def _lock_memory(db: Session, memory_id: int) -> Memory | None:
+    # An UPDATE takes a write lock on SQLite and a row lock on PostgreSQL.
+    # Hold the transaction through the provider call and persistence.
+    db.execute(update(Memory).where(Memory.id == memory_id).values(id=Memory.id, updated_at=Memory.updated_at))
+    return db.scalar(select(Memory).where(Memory.id == memory_id).execution_options(populate_existing=True))
 
 
 def create_memory(
@@ -289,12 +236,14 @@ def create_memory(
 ) -> dict:
     agent_id = _resolve_agent_id(db, agent_id)
     # Generate a stable external_id for Geniffy idempotency.
-    # Persist it in metadata before calling Geniffy so retries reuse it.
+    # Always generate a new UUID — never trust caller-provided external_id
+    # to prevent collisions between independent memories.
     merged_metadata = dict(metadata or {})
-    external_id = merged_metadata.get("external_id")
-    if not external_id:
-        external_id = str(uuid.uuid4())
-        merged_metadata["external_id"] = external_id
+    for key in ("_geniffy_migration", "_correction_audit", "_deletion_audit", "correction_revision",
+                "correction_pending", "deletion_pending", "backfilled_from_geniffy"):
+        merged_metadata.pop(key, None)
+    external_id = str(uuid.uuid4())
+    merged_metadata["external_id"] = external_id
     memory = Memory(
         title=title,
         content=text,
@@ -307,6 +256,11 @@ def create_memory(
         sync_attempts=0,
     )
     memory_repository.create(db, memory)
+    memory = _lock_memory(db, memory.id)
+    if (not _retrievable(memory) or memory.geniffy_source_id or memory.geniffy_id is not None
+            or "_geniffy_migration" in memory.extra_metadata):
+        db.rollback()
+        return memory_to_dict(db, memory)
     labels = get_agent_labels(db, agent_id) if agent_id else None
     try:
         result = geniffy_service.save_memory(text, title, labels, external_id=external_id)
@@ -352,17 +306,35 @@ def create_memory(
 
 
 def retry_sync(db: Session, memory_id: int) -> dict:
-    memory = _resolve_or_backfill(db, memory_id)
-    if memory.deleted_at is not None:
+    memory = _lock_memory(db, memory_id)
+    if memory is None or memory.deleted_at is not None:
         raise MemoryNotFoundError(f"Memory {memory_id} not found")
+    if (memory.extra_metadata or {}).get("deletion_pending"):
+        raise GeniffySyncError("Cannot synchronize a memory pending deletion.")
+    if not _retrievable(memory) or "_geniffy_migration" in memory.extra_metadata:
+        raise GeniffySyncError("Memory is inactive or awaiting migration verification.")
     if memory.sync_status == SYNC_SYNCED and (memory.geniffy_source_id or memory.geniffy_id):
         return memory_to_dict(db, memory)
     if memory.geniffy_source_id or memory.geniffy_id:
         return memory_to_dict(db, _mark_synced(db, memory))
     labels = get_agent_labels(db, memory.agent_id) if memory.agent_id else None
     external_id = (memory.extra_metadata or {}).get("external_id")
+    if not external_id or memory.last_sync_at is not None:
+        raise GeniffySyncError("Missing trusted upload identity. Reconcile this memory before retrying.")
     try:
-        result = geniffy_service.save_memory(memory.content, memory.title, labels, external_id=external_id)
+        if association_conflict(db, memory.id, external_id=external_id):
+            raise GeniffySyncError("Ambiguous external ID.")
+        try:
+            source = jsonable_encoder(geniffy_service.get_source_by_external_id(external_id))
+        except NotFoundError:
+            result = geniffy_service.save_memory(memory.content, memory.title, labels, external_id=external_id)
+        else:
+            sid = source.get("id")
+            if (not sid or source.get("external_id") != external_id or source.get("status") != "learned"
+                    or association_conflict(db, memory.id, source_id=sid)
+                    or geniffy_service.get_source_text(sid) != memory.content):
+                raise GeniffySyncError("Existing source requires verification before retrying.")
+            result = {"source_id": sid}
         _apply_geniffy_result(memory, result)
         db.commit()
         db.refresh(memory)
@@ -391,7 +363,10 @@ def list_memories(
 ) -> dict:
     allowed_workspace_ids = None
     visibility_filter = None
-    if principal is not None and not getattr(principal, "can_administer", False):
+    if principal is None:
+        allowed_workspace_ids = []
+        visibility_filter = lambda row: workspace_service.can_access_memory(db, row)
+    elif not principal.can_administer:
         allowed_workspace_ids = workspace_service.get_accessible_workspace_ids(
             db,
             human_user_id=principal.human_user_id if principal.is_human else None,
@@ -413,20 +388,173 @@ def list_memories(
         limit=limit,
         offset=cursor,
     )
-    next_cursor = cursor + len(rows) if cursor + len(rows) < total else None
+    # Geniffy lists derived facts newest first. Use one page for previews,
+    # then direct reads for authorized rows outside that window.
+    previews = {}
+    provider_available = True
+    if sum(row.sync_status == SYNC_SYNCED for row in rows) > 1:
+        try:
+            page = jsonable_encoder(geniffy_service.list_memories(limit=100))
+        except Exception:
+            page = {}
+            provider_available = False
+        allowed = {row.id for row in rows}
+        for record, item in _matched_hits(db, page.get("memories", [])):
+            if record.id in allowed and (record.geniffy_id is None or record.geniffy_id == item["id"]):
+                previews.setdefault(record.id, item)
+
+    memories = [
+        _retrieval_record(db, row, preview=previews.get(row.id), provider_available=provider_available)
+        for row in rows
+    ]
     return {
-        "memories": [memory_to_dict(db, row) for row in rows],
+        "memories": memories,
         "total": total,
-        "next_cursor": next_cursor,
+        "next_cursor": cursor + len(rows) if cursor + len(rows) < total else None,
         "agent_id": agent_id,
         "sync_status": sync_status,
         "workspace_id": workspace_id,
+        "retrieval_status": "degraded" if any(m["retrieval_status"] != "available" for m in memories) else "available",
     }
 
 
-def get_memory_detail(db: Session, memory_id: int) -> dict:
-    memory = _resolve_or_backfill(db, memory_id)
-    return memory_to_dict(db, memory, include_history=True)
+def get_memory_detail(db: Session, memory_id: int, *, principal, workspace_id: int | None = None) -> dict:
+    memory = db.get(Memory, memory_id)
+    if (memory is None or not _retrievable(memory)
+            or (workspace_id is not None and memory.workspace_id != workspace_id)
+            or not workspace_service.can_access_memory(db, memory, principal=principal)):
+        raise MemoryNotFoundError(f"Memory {memory_id} not found")
+    return _retrieval_record(db, memory, include_history=True)
+
+
+def _retrievable(memory: Memory) -> bool:
+    metadata = memory.extra_metadata or {}
+    return (memory.deleted_at is None and not metadata.get("deletion_pending")
+            and not metadata.get("correction_pending")
+            and not metadata.get("backfilled_from_geniffy")
+            and memory.lifecycle_status != "superseded")
+
+
+def _recovery_only(memory: Memory) -> bool:
+    return (memory.sync_status in (SYNC_PENDING, SYNC_FAILED) and memory.last_sync_at is None
+            and memory.geniffy_id is None and not memory.geniffy_source_id)
+
+
+def _matched_hits(db: Session, items):
+    """Match exact IDs in bulk, including tombstones when detecting conflicting ownership."""
+    hits = [item for item in items if isinstance(item, dict) and type(item.get("id")) is int
+            and item.get("status", "current") in ("current", "clash")
+            and isinstance(item.get("text"), str) and item["text"].strip()]
+    if not hits:
+        return
+    source_ids = {str(h["source"]["id"]) for h in hits
+                  if isinstance(h.get("source"), dict) and h["source"].get("id")}
+    ids = [h["id"] for h in hits]
+    # Some detail responses omit the source. Check all local owners of
+    # the stored source even then, so a tombstone cannot be bypassed.
+    linked_sources = select(Memory.geniffy_source_id).where(Memory.geniffy_id.in_(ids))
+    rows = db.scalars(select(Memory).where(or_(
+        Memory.geniffy_id.in_(ids),
+        Memory.geniffy_source_id.in_(linked_sources),
+        Memory.geniffy_source_id.in_(source_ids),
+    ))).all()
+    by_id = {m.geniffy_id: m for m in rows if m.geniffy_id is not None}
+    by_source = {}
+    for row in rows:
+        sid = row.geniffy_source_id
+        if sid:
+            by_source[sid] = row if sid not in by_source else None
+    for hit in hits:
+        source = hit.get("source") or {}
+        if not isinstance(source, dict):
+            continue
+        sid = str(source.get("id") or "")
+        row = by_id.get(hit["id"])
+        if sid in by_source:
+            owner = by_source[sid]
+            if owner is None or (row is not None and owner.id != row.id):
+                continue
+            row = owner
+        if row is None or not _retrievable(row):
+            continue
+        if row.geniffy_source_id and (by_source.get(row.geniffy_source_id) is None
+                                      or (sid and sid != row.geniffy_source_id)):
+            continue
+        yield row, hit
+
+
+def association_conflict(db: Session, memory_id: int, *, external_id=None, source_id=None) -> bool:
+    conditions = []
+    if external_id:
+        conditions.append(Memory.extra_metadata["external_id"].as_string() == external_id)
+    if source_id:
+        conditions.extend((Memory.geniffy_source_id == source_id,
+                           Memory.extra_metadata["_geniffy_migration"]["source_id"].as_string() == source_id))
+    return bool(conditions) and db.scalar(select(Memory.id).where(
+        Memory.id != memory_id, or_(*conditions)
+    ).limit(1)) is not None
+
+
+def _retrieval_record(db: Session, memory: Memory, *, include_history=False, preview=None, provider_available=True) -> dict:
+    """Only materialize remote content after the caller has authorized the local record."""
+    result = memory_to_dict(db, memory, include_history=include_history)
+    result.update(text=None, content=None, content_source=None, retrieval_status="unavailable")
+
+    content = None
+    try:
+        # A derived fact can combine evidence from other sources or lag a correction.
+        # Only use a batch preview verbatim when it matches this record's synced text.
+        if (preview is not None and memory.geniffy_source_id and memory.sync_status == SYNC_SYNCED
+                and preview["text"] == memory.content and (preview.get("source") or {}).get("id") == memory.geniffy_source_id):
+            content = preview["text"]
+            result["preview_memory_id"] = preview["id"]
+        elif not provider_available:
+            if not _recovery_only(memory):
+                return result
+        elif memory.geniffy_id is not None:
+            detail = jsonable_encoder(geniffy_service.get_memory(memory.geniffy_id))
+            item = detail.get("memory", detail)
+            matched = next(_matched_hits(db, [item]), None)
+            if not matched or matched[0].id != memory.id or item["id"] != memory.geniffy_id:
+                return result
+            if not memory.geniffy_source_id:
+                return result
+            content = geniffy_service.get_source_text(memory.geniffy_source_id)
+        else:
+            sid = memory.geniffy_source_id
+            external_id = (memory.extra_metadata or {}).get("external_id")
+            if not sid and external_id:
+                if association_conflict(db, memory.id, external_id=external_id):
+                    result["retrieval_status"] = "ambiguous_source"
+                    return result
+                source = jsonable_encoder(geniffy_service.get_source_by_external_id(external_id))
+                if source.get("external_id") not in (None, external_id):
+                    return result
+                if source.get("status") != "learned":
+                    result["retrieval_status"] = "not_indexed"
+                    return result
+                sid = source.get("id")
+            if not sid:
+                result["retrieval_status"] = "awaiting_identifier"
+            elif association_conflict(db, memory.id, source_id=str(sid)):
+                result["retrieval_status"] = "ambiguous_source"
+                return result
+            else:
+                content = geniffy_service.get_source_text(str(sid))
+                result["source_id"] = result["geniffy_source_id"] = str(sid)
+        if isinstance(content, str) and content.strip():
+            result.update(text=content, content=content, content_source="geniffy", retrieval_status="available")
+            return result
+        if provider_available and result["retrieval_status"] == "unavailable":
+            result["retrieval_status"] = "not_indexed"
+    except NotFoundError:
+        result["retrieval_status"] = "not_found"
+    except Exception as error:
+        log_event("geniffy.read_failed", level=30, memory_id=memory.id, error=type(error).__name__)
+    if _recovery_only(memory):
+        result.update(text=memory.content, content=memory.content, content_source="local_fallback",
+                      retrieval_status="degraded")
+    return result
 
 
 def _local_keyword_candidates(
@@ -436,7 +564,6 @@ def _local_keyword_candidates(
     workspace_id: int | None = None,
     principal=None,
     exclude_ids: set[int] | None = None,
-    only_unsynced: bool = False,
 ) -> list[dict]:
     """Deterministic local DB keyword lookup for outage-persisted or workspace-scoped records."""
     query_terms = _token_set(query) - _STOPWORDS
@@ -463,15 +590,18 @@ def _local_keyword_candidates(
         workspace_id=workspace_id,
         allowed_workspace_ids=allowed_workspace_ids,
         visibility_filter=visibility_filter,
+        recovery_only=True,
         limit=200,
         offset=0,
     )
     scored: list[tuple[int, Memory, list[str]]] = []
     seen = exclude_ids or set()
     for row in rows:
+        if not _retrievable(row):
+            continue
         if row.id in seen:
             continue
-        if only_unsynced and row.sync_status == SYNC_SYNCED:
+        if not _recovery_only(row):
             continue
         matched = _matched_terms(query, row.title, row.content)
         if not matched:
@@ -484,6 +614,8 @@ def _local_keyword_candidates(
     results: list[dict] = []
     for idx, (_score, row, matched) in enumerate(scored[:limit], start=1):
         entry = memory_to_dict(db, row)
+        entry["content_source"] = "local_fallback"
+        entry["retrieval_status"] = "degraded"
         entry["status"] = row.sync_status
         entry["matched_terms"] = matched
         entry["relevance_note"] = (
@@ -513,79 +645,45 @@ def search_memories(
     geniffy_unavailable = False
     try:
         raw_results = geniffy_service.search_memories(query, max(limit * 4, 20), None)
-    except Exception:
+    except Exception as error:
         if not allow_local_fallback:
-            raise
+            raise GeniffySyncError("Geniffy search is unavailable.") from error
         raw_results = []
         geniffy_unavailable = True
 
-    items = jsonable_encoder(raw_results)
-    if not isinstance(items, list):
-        items = [items]
     enriched: list[dict] = []
     seen_db_ids: set[int] = set()
-    restrict_scope = workspace_id is not None or (
-        principal is not None and not getattr(principal, "can_administer", False)
-    )
-    for rank, item in enumerate(items, start=1):
-        if not isinstance(item, dict):
-            if not restrict_scope:
-                enriched.append({"text": str(item), "db_id": None})
+    for record, item in _matched_hits(db, jsonable_encoder(raw_results)):
+        if record.id in seen_db_ids or (workspace_id is not None and record.workspace_id != workspace_id):
             continue
-        record = None
-        geniffy_id = item.get("id") if isinstance(item.get("id"), int) else None
-        source = item.get("source") or {}
-        source_id = source.get("id") if isinstance(source, dict) else None
-        if geniffy_id is not None:
-            record = memory_repository.get_by_geniffy_id(db, geniffy_id)
-        if record is None and source_id is not None:
-            record = memory_repository.get_by_geniffy_source_id(db, str(source_id))
-        if record is None and not restrict_scope:
-            record = _backfill_from_geniffy_dict(db, item)
-        if record is not None:
-            if workspace_id is not None and record.workspace_id != workspace_id:
-                continue
-            if principal is not None and not workspace_service.can_access_memory(
-                db, record, principal=principal, permission="knowledge.read"
-            ):
-                continue
-            if record.id in seen_db_ids:
-                continue
-            seen_db_ids.add(record.id)
-            if geniffy_id is not None and record.geniffy_id is None:
-                record.geniffy_id = geniffy_id
-                memory_repository.save(db, record)
-            merged = dict(item)
-            merged.update(memory_to_dict(db, record))
-            merged["status"] = item.get("status", record.sync_status)
-            merged["matched_terms"] = _matched_terms(query, record.title, record.content)
-            merged["relevance_note"] = _relevance_note(rank, merged["matched_terms"])
-            enriched.append(merged)
-        elif not restrict_scope:
-            merged = dict(item)
-            merged["db_id"] = None
-            merged["matched_terms"] = _matched_terms(query, item.get("text") or item.get("content"), item.get("about"))
-            merged["relevance_note"] = _relevance_note(rank, merged["matched_terms"])
-            enriched.append(merged)
+        if not workspace_service.can_access_memory(
+            db, record, principal=principal, agent_id=agent_id if principal is None else None
+        ):
+            continue
+        # Keep the highest ranked authorized fact per logical record. A
+        # derived ID is not necessarily the record's correction/deletion ID.
+        seen_db_ids.add(record.id)
+        if not record.geniffy_source_id or (item.get("source") or {}).get("id") != record.geniffy_source_id:
+            continue
+        merged = _retrieval_record(db, record, preview=item)
+        if merged["content_source"] != "geniffy":
+            continue
+        merged["status"] = item.get("status", "current")
+        merged["matched_terms"] = _matched_terms(query, record.title, merged["content"])
+        merged["relevance_note"] = _relevance_note(len(enriched) + 1, merged["matched_terms"])
+        enriched.append(merged)
         if len(enriched) >= limit:
             break
 
-    # Supplement with local DB records (unsynced outage memories, or authorized
-    # workspace/user/agent hits when Geniffy's top-N wasn't scoped).
-    if len(enriched) < limit:
-        is_unrestricted = workspace_id is None and (
-            principal is None or getattr(principal, "can_administer", False)
-        )
-        local_hits = _local_keyword_candidates(
-            db,
-            query,
-            limit - len(enriched),
-            workspace_id=workspace_id,
-            principal=principal,
-            exclude_ids=seen_db_ids,
-            only_unsynced=(not geniffy_unavailable and is_unrestricted),
-        )
-        enriched.extend(local_hits)
+    # A failed upload may still need recovery while search is healthy.
+    if principal is not None and len(enriched) < limit:
+        enriched.extend(_local_keyword_candidates(
+            db, query, limit - len(enriched), workspace_id=workspace_id,
+            principal=principal, exclude_ids=seen_db_ids,
+        ))
+
+    if geniffy_unavailable and not enriched:
+        raise GeniffySyncError("Geniffy is unavailable and no authorized recovery content is available.")
 
     # Task 6: batch-annotate lifecycle/relationship state so retrieved
     # memories never appear as unquestioned current facts when they are
@@ -603,11 +701,15 @@ def search_memories(
             ann = annotations.get(entry.get("db_id")) or {}
             entry["lifecycle_status"] = entry.get("lifecycle_status") or "current"
             entry["is_superseded"] = entry["lifecycle_status"] == "superseded"
-            if ann.get("superseded_by_id") is not None:
+            if entry.get("superseded_by_id") not in seen_db_ids:
+                entry["superseded_by_id"] = None
+            if ann.get("superseded_by_id") in seen_db_ids:
                 entry["superseded_by_id"] = ann["superseded_by_id"]
-            for key in ("contradicts", "related_memory_ids", "supersession_candidates", "conflict_warning"):
+            for key in ("contradicts", "related_memory_ids", "supersession_candidates"):
                 if key in ann:
-                    entry[key] = ann[key]
+                    entry[key] = [other for other in ann[key] if other in seen_db_ids]
+            if entry.get("contradicts"):
+                entry["conflict_warning"] = "A retrieved memory may contradict another retrieved memory."
     final_results = enriched[:limit]
     if agent_id:
         try:
@@ -615,25 +717,6 @@ def search_memories(
         except Exception:
             pass
     return final_results
-
-
-def _should_use_filtered_context(db: Session, workspace_id: int | None, principal) -> bool:
-    if workspace_id is not None:
-        return True
-    if principal is None or getattr(principal, "can_administer", False):
-        return False
-    # If any workspace-scoped or private memory exists in DB, build context
-    # strictly from access-controlled memories so Geniffy's raw cross-tenant
-    # context never leaks restricted data.
-    any_scoped = db.scalar(
-        select(Memory.id)
-        .where(Memory.deleted_at.is_(None), Memory.workspace_id.is_not(None))
-        .limit(1)
-    )
-    if any_scoped is not None:
-        return True
-    rows, _ = memory_repository.list_memories(db, limit=100, offset=0)
-    return any(((m.extra_metadata or {}).get("visibility") == "private") for m in rows)
 
 
 def get_context(
@@ -646,31 +729,10 @@ def get_context(
     principal=None,
     allow_local_fallback: bool = False,
 ):
-    # Same rule as search_memories: validate the requesting agent if given,
-    # but never filter Geniffy by its labels, so context spans all agents.
-    _resolve_agent_id(db, agent_id)
-    try:
-        raw_context = geniffy_service.get_context(question, limit=limit, agent_labels=None)
-    except Exception:
-        if not allow_local_fallback:
-            raise
-        raw_context = None
-
-    if raw_context is not None and not _should_use_filtered_context(db, workspace_id, principal):
-        return raw_context
-
-    memories = search_memories(
-        db,
-        question,
-        limit=limit,
-        agent_id=agent_id,
-        workspace_id=workspace_id,
-        principal=principal,
-        allow_local_fallback=True,
-    )
-    if not memories:
-        return ""
-    return "\n\n".join((m.get("content") or m.get("text") or "") for m in memories)
+    return get_context_bundle(
+        db, question, agent_id, limit, workspace_id,
+        principal=principal, allow_local_fallback=allow_local_fallback,
+    )["context"]
 
 
 def get_context_bundle(
@@ -684,15 +746,6 @@ def get_context_bundle(
     allow_local_fallback: bool = True,
 ) -> dict:
     """Return both formatted context/answer and attributed source memories."""
-    context_text = get_context(
-        db,
-        question,
-        agent_id=agent_id,
-        limit=limit,
-        workspace_id=workspace_id,
-        principal=principal,
-        allow_local_fallback=allow_local_fallback,
-    )
     memories = search_memories(
         db,
         question,
@@ -702,8 +755,10 @@ def get_context_bundle(
         principal=principal,
         allow_local_fallback=allow_local_fallback,
     )
-    if not context_text and memories:
-        context_text = "\n\n".join((m.get("content") or m.get("text") or "") for m in memories)
+    context_text = "\n\n".join(
+        ("[Unsynced local recovery] " if m["content_source"] == "local_fallback" else "") + m["content"]
+        for m in memories
+    )
     notes: list[str] = []
     try:
         from app.services import relationship_service
@@ -713,6 +768,7 @@ def get_context_bundle(
         notes = []
     return {
         "context": context_text,
+        "retrieval_status": "degraded" if any(m["content_source"] == "local_fallback" for m in memories) else "available",
         "memories": memories,
         "knowledge_state_notes": notes,
     }
@@ -814,93 +870,237 @@ def check_duplicate(
     return {"outcome": "clear", "existing": None, "related": [], "metrics": public_metrics}
 
 
-def correct_memory(
-    db: Session, memory_id: int, new_text: str, actor_agent_id: str | None = None
-) -> dict:
-    memory = _resolve_or_backfill(db, memory_id)
-    # An actor, when supplied, must be a registered agent; never silently
-    # record an unattributed correction for an unknown agent.
+class _Pending(Exception):
+    """Provider or ownership state that cannot yet be confirmed."""
+
+
+def _references(row):
+    return {"source_id": row.geniffy_source_id, "external_id": row.extra_metadata.get("external_id"),
+            "geniffy_id": row.geniffy_id}
+
+
+def _actor(principal, agent_id=None):
+    if principal is not None:
+        if principal.is_human:
+            return {"actor_kind": "human", "actor_id": principal.human_user_id}
+        if principal.is_agent:
+            return {"actor_kind": "agent", "actor_id": principal.agent_id}
+        return {"actor_kind": principal.kind, "actor_id": principal.username}
+    return {"actor_kind": "agent" if agent_id else "system", "actor_id": agent_id}
+
+
+def _owned_source(db, row):
+    """Only a trusted source UUID or app-issued external key establishes ownership."""
+    meta = row.extra_metadata
+    sid = row.geniffy_source_id or meta.get("_geniffy_migration", {}).get("source_id")
+    key = meta.get("external_id")
+    if meta.get("backfilled_from_geniffy") or not (sid or key):
+        raise _Pending("No trusted source association")
+    if association_conflict(db, row.id, external_id=key, source_id=sid):
+        raise _Pending("Ambiguous source ownership")
+    source = jsonable_encoder(geniffy_service.get_source_by_external_id(key) if key
+                              else geniffy_service.get_source(sid))
+    if (not source.get("id") or (sid and source["id"] != sid)
+            or (key and source.get("external_id") != key)):
+        raise _Pending("Source identity mismatch")
+    sid = source["id"]
+    external = source.get("external_id")
+    if external and not key:
+        reverse = jsonable_encoder(geniffy_service.get_source_by_external_id(external))
+        if reverse.get("id") != sid or reverse.get("external_id") != external:
+            raise _Pending("Source reverse lookup mismatch")
+    if association_conflict(db, row.id, external_id=external, source_id=sid):
+        raise _Pending("Ambiguous source ownership")
+    if source.get("status") != "learned":
+        raise _Pending("Source not ready")
+    return sid, external
+
+
+def _stale_summaries(db, memory_id):
+    from app.services import consolidation_service
+
+    try:
+        consolidation_service.mark_stale_for_memory(db, memory_id)
+    except Exception as error:
+        db.rollback()
+        log_event("consolidation.stale_check_failed", level=30, memory_id=memory_id, error=type(error).__name__)
+
+
+def _defer(db, row, error):
+    row.sync_status = SYNC_PENDING if isinstance(error, (_Pending, NotFoundError)) else SYNC_FAILED
+    row.sync_error = str(error) if isinstance(error, _Pending) else type(error).__name__
+    row.sync_attempts += 1
+    db.commit()
+
+
+def resume_correction(db: Session, memory_id: int, revision: int) -> bool:
+    row = _lock_memory(db, memory_id)
+    if row is None:
+        return True
+    meta = dict(row.extra_metadata)
+    if (row.deleted_at or meta.get("deletion_pending") or row.lifecycle_status == "superseded"
+            or not meta.get("correction_pending") or meta.get("correction_revision") != revision):
+        return True  # An obsolete job cannot apply an older revision.
+    history = db.get(MemoryHistory, revision)
+    if not history or history.memory_id != memory_id or history.new_content != row.content:
+        raise GeniffySyncError("Correction history mismatch")
+    try:
+        sid, key = _owned_source(db, row)
+        if not key:
+            raise _Pending("No stable external ID for source replacement")
+        current = geniffy_service.get_source_text(sid)
+        if current != history.new_content:
+            if current != history.previous_content:
+                raise _Pending("Remote source changed independently. Reconciliation required.")
+            # Resubmit only the explicit user edit. Omitted labels preserve the original attribution.
+            receipt = jsonable_encoder(geniffy_service.submit_source(history.new_content, row.title, None, key))
+            if receipt.get("id") != sid or receipt.get("external_id") not in (None, key):
+                raise _Pending("Source replacement identity mismatch")
+            if _owned_source(db, row) != (sid, key) or geniffy_service.get_source_text(sid) != history.new_content:
+                raise _Pending("Correction awaiting read-back")
+    except Exception as error:
+        _defer(db, row, error)
+        return False
+
+    # The integer fact may have been retracted. Keep it only in the audit record.
+    row.geniffy_source_id = sid
+    row.geniffy_id = None
+    meta["external_id"] = key
+    meta.pop("correction_pending", None)
+    audit = dict(meta["_correction_audit"])
+    audit[str(revision)] = {**audit[str(revision)], "status": "corrected", "confirmed_at": _epoch(utcnow()),
+                            "updated_refs": {"source_id": sid, "external_id": key, "geniffy_id": None}}
+    row.extra_metadata = {**meta, "_correction_audit": audit}
+    _mark_synced(db, row)
+    return True
+
+
+def correct_memory(db: Session, memory_id: int, new_text: str, actor_agent_id: str | None = None,
+                   *, principal=None) -> dict:
+    from app.services.job_service import enqueue_correction
+
+    row = _lock_memory(db, memory_id)
+    if row is None:
+        raise MemoryNotFoundError("Memory not found")
+    meta = dict(row.extra_metadata)
+    if (row.deleted_at or meta.get("deletion_pending") or row.lifecycle_status == "superseded"
+            or meta.get("backfilled_from_geniffy") or meta.get("_geniffy_migration")):
+        raise GeniffySyncError("Cannot correct an inactive memory or one awaiting migration.")
+    if not new_text.strip():
+        raise ValueError("Correction cannot be blank.")
     actor_id = _resolve_agent_id(db, actor_agent_id)
-    history = MemoryHistory(
-        memory_id=memory.id,
-        previous_content=memory.content,
-        new_content=new_text,
-        actor_agent_id=actor_id,
-    )
-    db.add(history)
-    memory.content = new_text
-    memory.sync_status = SYNC_PENDING
-    db.commit()
-    db.refresh(memory)
-    try:
-        if memory.geniffy_id is not None:
-            result = geniffy_service.correct_memory(memory.geniffy_id, new_text)
-            _apply_geniffy_result(memory, result)
-        else:
-            labels = get_agent_labels(db, memory.agent_id) if memory.agent_id else None
-            result = geniffy_service.save_memory(new_text, memory.title, labels)
-            _apply_geniffy_result(memory, result)
+    revision = meta.get("correction_revision")
+    if meta.get("correction_pending"):
+        if new_text != row.content:
+            raise GeniffySyncError("Another correction is pending.")
+    elif revision and row.content == new_text:
+        return {**memory_to_dict(db, row, include_history=True), "status": "updated", "already_applied": True}
+    else:
+        entry = MemoryHistory(memory_id=row.id, previous_content=row.content, new_content=new_text,
+                              actor_agent_id=actor_id)
+        db.add(entry)
+        db.flush()
+        revision = entry.id
+        audit = dict(meta.get("_correction_audit", {}))
+        audit[str(revision)] = {**_actor(principal, actor_id), "status": "pending",
+                                "previous_refs": _references(row)}
+        row.extra_metadata = {**meta, "_correction_audit": audit, "correction_revision": revision,
+                              "correction_pending": True}
+        row.content = new_text
+        row.sync_status = SYNC_PENDING
+        row.sync_error = None
         db.commit()
-        db.refresh(memory)
-        _mark_synced(db, memory)
-    except Exception as error:
-        print("GENIFFY CORRECT ERROR:", _safe_error(error))
-        _mark_failed(db, memory, error)
-    if actor_id:
+        _stale_summaries(db, memory_id)
+    if not resume_correction(db, memory_id, revision):
+        enqueue_correction(db, memory_id, revision)
+    db.refresh(row)
+    if row.deleted_at or row.extra_metadata.get("deletion_pending") or row.extra_metadata.get("correction_revision") != revision:
+        raise GeniffySyncError("Correction superseded by another operation.")
+    result = memory_to_dict(db, row, include_history=True)
+    if result["correction_pending"]:
+        result.update(status="pending", content_source="pending_correction", retrieval_status="unavailable")
+    else:
+        result.update(status="updated", content_source="geniffy")
+    return result
+
+
+def _source_absent(sid, key):
+    try:
+        geniffy_service.get_source(sid)
+        return False
+    except NotFoundError:
+        pass
+    if key:
         try:
-            agent_service.record_agent_activity(
-                db, actor_id, synced=(memory.sync_status == SYNC_SYNCED)
-            )
-        except Exception:
+            geniffy_service.get_source_by_external_id(key)
+            return False
+        except NotFoundError:
             pass
-    # Task 6: a corrected source may invalidate derived consolidations.
-    try:
-        from app.services import consolidation_service
-
-        consolidation_service.mark_stale_for_memory(db, memory.id)
-    except Exception as error:
-        print("CONSOLIDATION STALE MARK SKIPPED:", type(error).__name__)
-    return memory_to_dict(db, memory, include_history=True)
+    return True
 
 
-def delete_memory(db: Session, memory_id: int) -> dict:
-    memory = resolve_memory(db, memory_id, include_deleted=True)
-    if memory is None:
-        memory = _resolve_or_backfill(db, memory_id)
-    if memory.deleted_at is not None:
-        return {
-            "status": "deleted",
-            "memory_id": memory.id,
-            "db_id": memory.id,
-            "already_deleted": True,
-            "geniffy_deleted": False,
-        }
-    geniffy_deleted = False
-    if memory.geniffy_id is not None:
+def delete_memory(db: Session, memory_id: int, *, principal=None) -> dict:
+    from app.services.job_service import enqueue_deferred_deletion
+
+    result = {"memory_id": memory_id, "db_id": memory_id, "already_deleted": False, "geniffy_deleted": False}
+    while True:
+        row = _lock_memory(db, memory_id)
+        if row is None:
+            raise MemoryNotFoundError("Memory not found")
+        if row.deleted_at is not None:
+            return {**result, "status": "deleted", "already_deleted": True}
+        meta = dict(row.extra_metadata)
+        audit = meta.get("_deletion_audit")
+        if not meta.get("deletion_pending") or not audit:
+            audit = {**_actor(principal), "requested_at": _epoch(utcnow()), "previous_refs": _references(row)}
+            row.extra_metadata = {**meta, "_deletion_audit": audit, "deletion_pending": True}
+            db.commit()
+            enqueue_deferred_deletion(db, memory_id)
+            continue
+
+        # Commit the verified target before DELETE. After a crash, absence of
+        # this exact UUID and external key confirms an already-completed delete.
+        target = audit.get("target")
         try:
-            geniffy_service.delete_memory(memory.geniffy_id)
-            geniffy_deleted = True
+            if not target:
+                sid, key = _owned_source(db, row)
+            else:
+                sid, key = target["source_id"], target["external_id"]
+                if (row.geniffy_source_id != sid or meta.get("external_id") != key
+                        or association_conflict(db, memory_id, source_id=sid, external_id=key)):
+                    raise _Pending("Deletion target changed or is ambiguous")
+                try:
+                    if _owned_source(db, row) != (sid, key):
+                        raise _Pending("Deletion target changed")
+                    geniffy_service.delete_source(sid)
+                except NotFoundError:
+                    pass
+                if not _source_absent(sid, key):
+                    raise _Pending("Deletion awaiting source confirmation")
         except Exception as error:
-            print("GENIFFY DELETE ERROR:", _safe_error(error))
-            _mark_failed(db, memory, error)
-            raise GeniffySyncError(
-                "Memory was not deleted locally because Geniffy deletion failed."
-            ) from error
-    memory.deleted_at = utcnow()
-    memory.sync_error = None
-    db.commit()
-    # Task 6: deletion of a source memory makes dependent consolidations stale.
-    try:
-        from app.services import consolidation_service
+            _defer(db, row, error)
+            if row.sync_status == SYNC_FAILED:
+                raise GeniffySyncError("Geniffy source deletion unavailable. Deletion remains pending.") from error
+            return {**result, "status": "pending", "sync_status": row.sync_status, "message": row.sync_error}
 
-        consolidation_service.mark_stale_for_memory(db, memory.id)
-    except Exception as error:
-        print("CONSOLIDATION STALE MARK SKIPPED:", type(error).__name__)
-    return {
-        "status": "deleted",
-        "memory_id": memory.id,
-        "db_id": memory.id,
-        "already_deleted": False,
-        "geniffy_deleted": geniffy_deleted,
-        "sync_status": memory.sync_status,
-    }
+        if not target:
+            row.geniffy_source_id = sid
+            if key:
+                meta["external_id"] = key
+            audit = {**audit, "target": {"source_id": sid, "external_id": key}}
+            row.extra_metadata = {**meta, "_deletion_audit": audit}
+            db.commit()
+            continue
+        row.deleted_at = utcnow()
+        row.sync_error = None
+        meta.pop("deletion_pending", None)
+        if meta.pop("correction_pending", None):
+            revision = str(meta["correction_revision"])
+            corrections = dict(meta["_correction_audit"])
+            corrections[revision] = {**corrections[revision], "status": "cancelled_by_deletion"}
+            meta["_correction_audit"] = corrections
+        meta["_deletion_audit"] = {**audit, "confirmed_at": _epoch(row.deleted_at)}
+        row.extra_metadata = meta
+        db.commit()
+        _stale_summaries(db, memory_id)
+        return {**result, "status": "deleted", "geniffy_deleted": True, "sync_status": row.sync_status}

@@ -66,7 +66,7 @@ class KnowledgeRefCreate(BaseModel):
     memory_id: int
 
 
-def _task_to_dict(task: WorkspaceTask, db: Session, include_details: bool = False) -> dict:
+def _task_to_dict(task: WorkspaceTask, db: Session, include_details: bool = False, principal=None) -> dict:
     result = {
         "id": task.id,
         "task_id": task.task_id,
@@ -95,7 +95,7 @@ def _task_to_dict(task: WorkspaceTask, db: Session, include_details: bool = Fals
         refs = db.scalars(
             select(WorkspaceTaskKnowledgeRef).where(WorkspaceTaskKnowledgeRef.task_id == task.id)
         ).all()
-        result["knowledge_refs"] = [_knowledge_ref_to_dict(r, db) for r in refs]
+        result["knowledge_refs"] = [entry for r in refs if (entry := _knowledge_ref_to_dict(r, db, principal)) is not None]
     return result
 
 
@@ -140,9 +140,12 @@ def _progress_to_dict(progress: WorkspaceTaskProgress, db: Session) -> dict:
     }
 
 
-def _knowledge_ref_to_dict(ref: WorkspaceTaskKnowledgeRef, db: Session) -> dict:
+def _knowledge_ref_to_dict(ref: WorkspaceTaskKnowledgeRef, db: Session, principal=None) -> dict | None:
     from app.services import memory_service
-    memory = memory_service.memory_to_dict(db, db.get(ref.memory_id)) if db.get(ref.memory_id) else None
+    try:
+        memory = memory_service.get_memory_detail(db, ref.memory_id, principal=principal)
+    except memory_service.MemoryNotFoundError:
+        return None
     return {
         "id": ref.id,
         "task_id": ref.task_id,
@@ -232,7 +235,7 @@ def get_task(
     if task is None or task.workspace_id != workspace.id:
         raise HTTPException(status_code=404, detail="Task not found.")
 
-    return _task_to_dict(task, db, include_details=True)
+    return _task_to_dict(task, db, include_details=True, principal=principal)
 
 
 @router.patch("/{workspace_id_str}/tasks/{task_id}")
@@ -431,6 +434,10 @@ def add_knowledge_ref_endpoint(
     if task is None or task.workspace_id != workspace.id:
         raise HTTPException(status_code=404, detail="Task not found.")
 
+    from app.services import memory_service
+    record = memory_service.resolve_memory(db, data.memory_id)
+    if record is None or not memory_service._retrievable(record) or not workspace_service.can_access_memory(db, record, principal=principal):
+        raise HTTPException(status_code=404, detail="Memory not found.")
     try:
         ref = add_knowledge_ref(db, task, data.memory_id, principal.human.user_id)
     except ValueError as e:
@@ -438,7 +445,7 @@ def add_knowledge_ref_endpoint(
     except WorkspaceTaskPermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
-    return _knowledge_ref_to_dict(ref, db)
+    return _knowledge_ref_to_dict(ref, db, principal)
 
 
 @router.get("/{workspace_id_str}/tasks/{task_id}/knowledge")
@@ -462,7 +469,7 @@ def list_knowledge_refs_endpoint(
         raise HTTPException(status_code=404, detail="Task not found.")
 
     refs = list_knowledge_refs(db, task.id)
-    return {"knowledge_refs": [_knowledge_ref_to_dict(r, db) for r in refs]}
+    return {"knowledge_refs": [entry for r in refs if (entry := _knowledge_ref_to_dict(r, db, principal)) is not None]}
 
 
 @router.delete("/{workspace_id_str}/tasks/{task_id}/knowledge/{memory_id}")

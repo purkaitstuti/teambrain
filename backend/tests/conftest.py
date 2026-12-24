@@ -33,12 +33,17 @@ class FakeGeniffy:
         self.search_results = []
         self.context_text = "fake geniffy context"
         self.known_memories = {}
+        self.source_texts = {}
+        self.sources = {}
 
     def save_memory(self, text, title=None, labels=None, external_id=None):
         self.save_calls += 1
         if self.fail_save:
             raise RuntimeError("Geniffy unavailable (mocked)")
-        return {"source_id": f"hash-{self.save_calls}", "status": "learned", "external_id": external_id}
+        source_id = f"hash-{self.save_calls}"
+        self.source_texts[source_id] = text
+        self.sources[source_id] = dict(id=source_id, external_id=external_id, status="learned")
+        return {"source_id": source_id, "status": "learned", "external_id": external_id}
 
     def correct_memory(self, memory_id, text):
         self.correct_calls += 1
@@ -71,6 +76,67 @@ def db_setup(tmp_path, monkeypatch):
     from app.models.agent import utcnow
 
     monkeypatch.setenv("TEAMBRAIN_ADMIN_USERNAME", TEST_ADMIN_USERNAME)
+
+    def fake_page(**kwargs):
+        provider = getattr(geniffy_service.save_memory, "__self__", None)
+        return {"memories": list(reversed(getattr(provider, "store", [])))[:kwargs["limit"]]}
+
+    def fake_source_text(source_id):
+        provider = getattr(geniffy_service.save_memory, "__self__", None)
+        if provider is not None:
+            if source_id in getattr(provider, "source_texts", {}):
+                return provider.source_texts[source_id]
+            for item in getattr(provider, "store", []):
+                if item.get("source", {}).get("id") == source_id:
+                    return item["text"]
+        raise RuntimeError("Source unavailable in test provider")
+
+    def offline():
+        raise RuntimeError("Live Geniffy disabled in tests")
+
+    def source_lookup(**kwargs):
+        from geniffy import NotFoundError
+        provider = getattr(geniffy_service.save_memory, "__self__", None)
+        sources = list(getattr(provider, "sources", {}).values())
+        sources.extend(dict(id=i["source"]["id"], external_id=i.get("external_id"), status="learned")
+                       for i in getattr(provider, "store", []))
+        for source in sources:
+            if all(source.get(k) == v for k, v in kwargs.items()):
+                return source
+        raise NotFoundError("No such test source")
+
+    def replace_source(text, title, labels, external_id):
+        provider = geniffy_service.save_memory.__self__
+        source = source_lookup(external_id=external_id)
+        if hasattr(provider, "source_texts"):
+            provider.correct_calls += 1
+            if provider.fail_correct:
+                raise RuntimeError("Geniffy unavailable")
+            provider.source_texts[source["id"]] = text
+        else:
+            for fact in provider.store:
+                if fact["source"]["id"] == source["id"]:
+                    fact["text"] = text
+        return source
+
+    def delete_source(sid):
+        provider = geniffy_service.save_memory.__self__
+        if hasattr(provider, "sources"):
+            provider.delete_calls += 1
+            if provider.fail_delete:
+                raise RuntimeError("Geniffy unavailable")
+            provider.sources.pop(sid)
+            provider.source_texts.pop(sid, None)
+        else:
+            provider.store = [fact for fact in provider.store if fact["source"]["id"] != sid]
+
+    monkeypatch.setattr(geniffy_service, "get_source_by_external_id", lambda key: source_lookup(external_id=key))
+    monkeypatch.setattr(geniffy_service, "get_source", lambda sid: source_lookup(id=sid))
+    monkeypatch.setattr(geniffy_service, "submit_source", replace_source)
+    monkeypatch.setattr(geniffy_service, "delete_source", delete_source)
+    monkeypatch.setattr(geniffy_service, "list_memories", fake_page)
+    monkeypatch.setattr(geniffy_service, "get_source_text", fake_source_text)
+    monkeypatch.setattr(geniffy_service, "_get_memory_space", offline)
     monkeypatch.setenv("TEAMBRAIN_ADMIN_PASSWORD_HASH", TEST_ADMIN_PASSWORD_HASH)
     monkeypatch.delenv("TEAMBRAIN_ALLOW_UNAUTHENTICATED_DEV", raising=False)
     monkeypatch.delenv("TEAMBRAIN_ADMIN_PASSWORD", raising=False)

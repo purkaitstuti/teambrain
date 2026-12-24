@@ -35,6 +35,7 @@ class SemanticFakeGeniffy:
         self.store.append(
             {
                 "id": self._next_id,
+                "external_id": external_id,
                 "text": text,
                 "about": title,
                 "kind": "detail",
@@ -166,7 +167,8 @@ def test_agent_b_retrieves_agent_a_knowledge_with_attribution(client, semantic_g
     assert all(m["agent_id"] == "agent-b" for m in b_own["memories"])
 
 
-def test_correction_by_other_agent_preserves_original_attribution(client, semantic_geniffy):
+def test_correction_by_other_agent_preserves_original_attribution(client, semantic_geniffy, db_setup):
+    from app.models.memory import Memory
     _register(client, AGENT_A)
     _register(client, AGENT_B)
     created = client.post(
@@ -179,6 +181,10 @@ def test_correction_by_other_agent_preserves_original_attribution(client, semant
     ).json()
     db_id = created["db_id"]
 
+    # A previously linked fact may be retracted by the source replacement.
+    with db_setup["factory"]() as db:
+        db.get(Memory, db_id).geniffy_id = semantic_geniffy.store[0]["id"]
+        db.commit()
     corrected_text = "Quokka rollback window is ninety seconds after the CORRECTIONTOKEN update."
     response = client.patch(
         f"/api/memories/{db_id}",
@@ -187,7 +193,10 @@ def test_correction_by_other_agent_preserves_original_attribution(client, semant
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["content"] == corrected_text
+    assert body["sync_status"] == "synced"
     # Original attribution preserved; the correcting actor is recorded in history.
+    assert body["geniffy_id"] is None
+    assert body["history"][0]["previous_refs"]["geniffy_id"] == semantic_geniffy.store[0]["id"]
     assert body["agent_id"] == "agent-a"
     assert body["history"][0]["agent_id"] == "agent-b"
 

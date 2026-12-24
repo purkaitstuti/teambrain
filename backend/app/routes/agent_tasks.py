@@ -251,29 +251,17 @@ def start_task(
 
     query_text = f"{data.title} {data.description}".strip()
     try:
-        context = memory_service.get_context(
-            db, query_text, agent_id, limit=data.limit, workspace_id=data.workspace_id, principal=principal
-        )
-        memories = memory_service.search_memories(
-            db, query_text, data.limit, agent_id, workspace_id=data.workspace_id, principal=principal
+        bundle = memory_service.get_context_bundle(
+            db, query_text, agent_id, limit=data.limit, workspace_id=data.workspace_id, principal=principal, allow_local_fallback=False
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         print("TASK START CONTEXT ERROR:", type(error).__name__)
         raise HTTPException(status_code=502, detail="Geniffy context retrieval failed.") from error
-    notes: list[str] = []
-    try:
-        from app.services import relationship_service
-
-        notes = relationship_service.context_notes(db, memories)
-    except Exception as error:
-        print("CONTEXT NOTES UNAVAILABLE:", type(error).__name__)
     return {
         "task": task_to_dict(task),
-        "context": context,
-        "memories": memories,
-        "knowledge_state_notes": notes,
+        **bundle,
     }
 
 

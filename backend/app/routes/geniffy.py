@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.schemas import MemoryCorrect, MemoryCreate
+from app.models.memory import Memory
 from app.security import Principal, effective_agent_id, get_principal, require_human, require_memory_author
 from app.services import memory_service, workspace_service
 from app.services.memory_service import GeniffySyncError, MemoryNotFoundError
@@ -16,36 +17,18 @@ def _require_memory_access(
     memory_id: int,
     *,
     permission: str = "knowledge.read",
-) -> dict:
-    """Resolve memory and enforce workspace + private visibility permissions."""
-    try:
-        memory = memory_service.get_memory_detail(db, memory_id)
-    except MemoryNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Memory not found.") from error
-    except GeniffySyncError as error:
-        raise HTTPException(status_code=502, detail="Geniffy get failed.") from error
-
-    if memory.get("workspace_id") is not None:
-        try:
-            if principal.is_human:
-                workspace_service.require_workspace_access(
-                    db, memory["workspace_id"], human_user_id=principal.human.user_id, permission=permission
-                )
-            elif principal.is_agent:
-                workspace_service.require_workspace_access(
-                    db, memory["workspace_id"], agent_id=principal.agent_id, permission=permission
-                )
-            elif not principal.can_administer:
-                raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
-        except workspace_service.WorkspacePermissionError:
-            raise HTTPException(status_code=403, detail="Not a member of this workspace or insufficient permissions.")
-
-    record = memory_service.resolve_memory(db, memory_id)
-    if record is not None and not workspace_service.can_access_memory(
-        db, record, principal=principal, permission=permission
-    ):
-        raise HTTPException(status_code=403, detail="You do not have access to this private memory.")
-    return memory
+) -> Memory:
+    """TeamBrain IDs are local. A missing row must never trigger a provider lookup."""
+    record = db.get(Memory, memory_id)
+    repeat_delete = permission == "knowledge.delete_own"
+    if record is None or (record.deleted_at is not None and not repeat_delete):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    if permission == "knowledge.read" and not memory_service._retrievable(record):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    if not workspace_service.can_access_memory(db, record, principal=principal, permission=permission,
+                                               include_deleted=repeat_delete):
+        raise HTTPException(status_code=403, detail="You do not have access to this memory.")
+    return record
 
 
 def _check_memory_author(principal: Principal, db: Session, memory_id: int) -> None:
@@ -149,7 +132,7 @@ def search(
                 workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read")
             elif principal.is_agent:
                 workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
-            else:
+            elif not principal.can_administer:
                 raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
         except workspace_service.WorkspacePermissionError:
             raise HTTPException(status_code=403, detail="Not a member of this workspace.")
@@ -182,33 +165,17 @@ def context(
                 workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read")
             elif principal.is_agent:
                 workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
-            else:
+            elif not principal.can_administer:
                 raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
         except workspace_service.WorkspacePermissionError:
             raise HTTPException(status_code=403, detail="Not a member of this workspace.")
 
     try:
-        result = memory_service.get_context(
-            db, question, requesting_agent_id, workspace_id=workspace_id, principal=principal
+        bundle = memory_service.get_context_bundle(
+            db, question, requesting_agent_id, workspace_id=workspace_id, principal=principal, allow_local_fallback=False
         )
-        try:
-            memories = memory_service.search_memories(
-                db, question, 8, requesting_agent_id, workspace_id=workspace_id, principal=principal, allow_local_fallback=True
-            )
-        except Exception:
-            memories = []
-        notes: list[str] = []
-        if memories:
-            try:
-                from app.services import relationship_service
-
-                notes = relationship_service.context_notes(db, memories)
-            except Exception:
-                notes = []
         return {
-            "context": result,
-            "memories": memories,
-            "knowledge_state_notes": notes,
+            **bundle,
             "agent_id": requesting_agent_id,
             "workspace_id": workspace_id,
         }
@@ -239,7 +206,7 @@ def list_all(
                 workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.read")
             elif principal.is_agent:
                 workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.read")
-            else:
+            elif not principal.can_administer:
                 raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
         except workspace_service.WorkspacePermissionError:
             raise HTTPException(status_code=403, detail="Not a member of this workspace.")
@@ -262,7 +229,8 @@ def get_one(
     db: Session = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
-    return _require_memory_access(db, principal, memory_id, permission="knowledge.read")
+    record = _require_memory_access(db, principal, memory_id)
+    return memory_service._retrieval_record(db, record, include_history=True)
 
 
 @router.patch("/{memory_id}")
@@ -279,7 +247,8 @@ def correct(
     # the actor named in the body, validated by the service.
     actor_agent_id = effective_agent_id(principal, data.agent_id)
     try:
-        return memory_service.correct_memory(db, memory_id, data.text, actor_agent_id)
+        return memory_service.correct_memory(db, memory_id, data.text,
+                                             None if principal.is_human else actor_agent_id, principal=principal)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except MemoryNotFoundError as error:
@@ -297,7 +266,7 @@ def delete(
     _require_memory_access(db, principal, memory_id, permission="knowledge.delete_own")
     _check_memory_author(principal, db, memory_id)
     try:
-        return memory_service.delete_memory(db, memory_id)
+        return memory_service.delete_memory(db, memory_id, principal=principal)
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="Memory not found.") from error
     except GeniffySyncError as error:

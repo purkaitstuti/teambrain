@@ -18,6 +18,7 @@ from app.models.workspace import MembershipRole, Workspace, WorkspaceMembership
 from app.models.workspace_task import WorkspaceTask, WorkspaceTaskStatus
 from app.security import create_human_session, hash_token
 from tests.conftest import TEST_ADMIN_PASSWORD, TEST_ADMIN_TOKEN, TEST_ADMIN_USERNAME
+from test_cross_agent_workflow import semantic_geniffy
 
 
 def _create_human(factory, user_id: str, email: str, name: str) -> str:
@@ -166,8 +167,8 @@ def test_01_connect_agents_integration_levels_and_launch(db_setup, fake_geniffy)
     assert "Verify MCP OAuth consent copy" in payload["handoff"]["handoff_prompt"]
 
 
-def test_02_to_08_cross_agent_chatgpt_claude_antigravity_mcp(db_setup, fake_geniffy):
-    env = _setup_project_and_agents(db_setup, fake_geniffy)
+def test_02_to_08_cross_agent_chatgpt_claude_antigravity_mcp(db_setup, semantic_geniffy):
+    env = _setup_project_and_agents(db_setup, semantic_geniffy)
     anon = TestClient(app)
     ws_id = env["ws_id"]
 
@@ -349,8 +350,8 @@ def test_09_unauthorized_isolation_and_private_memory(db_setup, fake_geniffy):
     assert "TOP_SECRET_PRIVATE_NOTE_XYZ" not in claude_ov["result"]["structuredContent"]["handoff_prompt"]
 
 
-def test_10_duplicate_idempotency_and_concurrent_submissions(db_setup, fake_geniffy):
-    env = _setup_project_and_agents(db_setup, fake_geniffy)
+def test_10_duplicate_idempotency_and_concurrent_submissions(db_setup, semantic_geniffy):
+    env = _setup_project_and_agents(db_setup, semantic_geniffy)
     anon = TestClient(app)
     ws_id = env["ws_id"]
 

@@ -50,11 +50,23 @@ def list_memories(
     workspace_id: int | None = None,
     allowed_workspace_ids: list[int] | None = None,
     visibility_filter=None,
+    recovery_only: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[Memory], int]:
     query = select(Memory).where(Memory.deleted_at.is_(None))
     count_query = select(func.count()).select_from(Memory).where(Memory.deleted_at.is_(None))
+    visible = (
+        func.coalesce(Memory.extra_metadata["deletion_pending"].as_boolean(), False).is_(False),
+        func.coalesce(Memory.extra_metadata["correction_pending"].as_boolean(), False).is_(False),
+        func.coalesce(Memory.extra_metadata["backfilled_from_geniffy"].as_boolean(), False).is_(False),
+        Memory.lifecycle_status != "superseded",
+    )
+    if recovery_only:
+        visible += (Memory.sync_status.in_(["pending", "failed"]), Memory.last_sync_at.is_(None),
+                    Memory.geniffy_id.is_(None), Memory.geniffy_source_id.is_(None))
+    query = query.where(*visible)
+    count_query = count_query.where(*visible)
     if kind and kind != "all":
         query = query.where(Memory.kind == kind)
         count_query = count_query.where(Memory.kind == kind)

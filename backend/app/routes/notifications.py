@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.models.human_user import HumanUser
+from app.models.memory import Memory
+from app.services import memory_service
 from app.models.workspace import WorkspaceMembership
 from app.models.notification import Notification, NotificationType, ActivityEvent
 from app.security import Principal, get_principal, require_human
@@ -72,7 +74,10 @@ def _activity_to_dict(event: ActivityEvent, db: Session) -> dict:
         "workspace_id": event.workspace_id,
         "type": event.type,
         "title": event.title,
-        "description": event.description,
+        # Activity is an audit reference. Its saved excerpt may be obsolete.
+        "description": None if event.related_memory_id and event.type in (
+            "memory.created", "memory_created", "decision_recorded"
+        ) else event.description,
         "actor": actor,
         "related_memory_id": event.related_memory_id,
         "related_task_id": event.related_task_id,
@@ -152,7 +157,15 @@ def get_activity(
     except Exception as e:
         raise HTTPException(status_code=403, detail=str(e))
 
-    events, total = list_activity(db, workspace.id, limit=limit, offset=offset)
+    def visible(event):
+        if not event.related_memory_id:
+            return True
+        memory = db.get(Memory, event.related_memory_id)
+        return (memory is not None and memory.workspace_id == workspace.id
+                and memory_service._retrievable(memory)
+                and workspace_service.can_access_memory(db, memory, principal=principal))
+
+    events, total = list_activity(db, workspace.id, limit=limit, offset=offset, visibility_filter=visible)
     return {
         "activity": [_activity_to_dict(e, db) for e in events],
         "total": total,

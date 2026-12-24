@@ -293,6 +293,7 @@ def can_access_memory(
     principal=None,
     can_administer: bool = False,
     permission: str = "knowledge.read",
+    include_deleted: bool = False,
 ) -> bool:
     """Check if a human, agent, or principal can access a memory (workspace + private checks)."""
     from app.models.memory import Memory
@@ -301,7 +302,7 @@ def can_access_memory(
         memory = db.get(Memory, memory_or_id)
     else:
         memory = memory_or_id
-    if memory is None or getattr(memory, "deleted_at", None) is not None:
+    if memory is None or (not include_deleted and getattr(memory, "deleted_at", None) is not None):
         return False
 
     if principal is not None:

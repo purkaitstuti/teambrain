@@ -23,12 +23,15 @@ def _get_memory_space():
 import uuid
 
 
+def submit_source(text, title, agent_labels, external_id):
+    return _get_memory_space().memories.add(text, title=title, labels=agent_labels, external_id=external_id)
+
+
 def save_memory(text: str, title: str | None = None, agent_labels: dict[str, str] | None = None, external_id: str | None = None):
-    memory = _get_memory_space()
     if external_id is None:
         external_id = str(uuid.uuid4())
-    source = memory.memories.add(text, title=title, labels=agent_labels, external_id=external_id)
-    memory.sources.wait(source.id)
+    source = submit_source(text, title, agent_labels, external_id)
+    _get_memory_space().sources.wait(source.id)
     return {
         "source_id": source.id,
         "status": "learned",
@@ -52,6 +55,23 @@ def list_memories(kind: str | None = None, limit: int = 50, cursor: int = 0, age
 def get_memory(memory_id: int):
     """Get a single memory by ID with its history."""
     return _get_memory_space().memories.get(memory_id)
+
+
+def get_source_by_external_id(external_id: str):
+    return _get_memory_space().sources.get(external_id=external_id)
+
+
+def get_source(source_id: str):
+    return _get_memory_space().sources.get(source_id)
+
+
+def get_source_text(source_id: str):
+    return _get_memory_space().sources.text(source_id)
+
+
+def delete_source(source_id: str):
+    """Remove this source and the facts learned exclusively from it."""
+    _get_memory_space().sources.delete(source_id)
 
 
 def correct_memory(memory_id: int, text: str):

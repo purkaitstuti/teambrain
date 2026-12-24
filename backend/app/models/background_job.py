@@ -31,6 +31,8 @@ JOB_FAILED = "failed"
 JOB_STATUSES = (JOB_PENDING, JOB_RUNNING, JOB_COMPLETED, JOB_FAILED)
 
 JOB_GENIFFY_SYNC = "geniffy_sync"
+JOB_GENIFFY_DELETE = "geniffy_delete"
+JOB_GENIFFY_CORRECT = "geniffy_correct"
 
 
 class BackgroundJob(Base):

@@ -9,6 +9,8 @@ failure. No live Geniffy calls are made here.
 import pytest
 
 from app.services import geniffy_service
+from app.models.memory import Memory
+from app.services import relationship_service
 from test_cross_agent_workflow import SemanticFakeGeniffy
 
 
@@ -117,33 +119,28 @@ def test_contradiction_candidate_preserves_both(client, make_agent, semantic_gen
     assert _detail(client, aid)["lifecycle_status"] == "current"
 
 
-def test_explicit_supersession_and_context(client, make_agent, semantic_geniffy):
+def test_explicit_supersession_and_context(client, make_agent, semantic_geniffy, db_setup):
     make_agent("alpha", "Alpha", "ai")
     make_agent("beta", "Beta", "ai")
     old = _save(client, "alpha", CACHE_OLD, title="Zebra cache TTL")
     old_id = old["memory_id"]
     new = _save(client, "beta", CACHE_NEW, title="Zebra cache TTL", supersedes_memory_id=old_id)
     new_id = new["memory_id"]
-    sup = [r for r in _rels(client, old_id) if r["relationship_type"] == "supersedes"]
-    assert sup and sup[0]["status"] == "confirmed" and sup[0]["actor_agent_id"] == "beta"
-    # old preserved, labelled superseded, discoverable, attribution intact
-    detail = _detail(client, old_id)
-    assert detail["lifecycle_status"] == "superseded"
-    assert detail["superseded_by_id"] == new_id
-    assert detail["agent_id"] == "alpha"
-    assert detail["text"] == CACHE_OLD
-
-    # pre-task context: both surface, superseded one annotated + note present
+    with db_setup["factory"]() as db:
+        sup = relationship_service.find_relationship(db, new_id, old_id, "supersedes")
+        assert sup.status == "confirmed" and sup.actor_agent_id == "beta"
+        old_row = db.get(Memory, old_id)
+        assert old_row.lifecycle_status == "superseded" and old_row.superseded_by_id == new_id
+        assert old_row.agent_id == "alpha" and old_row.content == CACHE_OLD
+    assert client.get(f"/api/memories/{old_id}").status_code == 404
     ctx = client.post("/api/agent/context", json={
         "agent_id": "beta", "task": "zebra cache TTL catalog pages"}).json()
     by_id = {m["db_id"]: m for m in ctx["memories"]}
-    assert by_id[old_id]["lifecycle_status"] == "superseded"
-    assert by_id[old_id]["is_superseded"] is True
-    assert any("superseded" in n for n in ctx["knowledge_state_notes"])
+    assert old_id not in by_id and CACHE_OLD not in ctx["context"]
     assert by_id[new_id]["agent_id"] == "beta"
 
 
-def test_heuristic_supersession_candidate_requires_review(client, make_agent, semantic_geniffy):
+def test_heuristic_supersession_candidate_requires_review(client, make_agent, semantic_geniffy, db_setup):
     make_agent("alpha", "Alpha", "ai")
     old = _save(client, "alpha", CACHE_OLD, title="Zebra cache TTL")
     old_id = old["memory_id"]
@@ -162,8 +159,10 @@ def test_heuristic_supersession_candidate_requires_review(client, make_agent, se
     r = client.post(f"/api/admin/relationships/{sup[0]['id']}/review",
                     json={"decision": "approve", "reason": "Capacity upgrade verified"})
     assert r.status_code == 200, r.text
-    detail = _detail(client, old_id)
-    assert detail["lifecycle_status"] == "superseded" and detail["superseded_by_id"] == new_id
+    with db_setup["factory"]() as db:
+        old_row = db.get(Memory, old_id)
+        assert old_row.lifecycle_status == "superseded" and old_row.superseded_by_id == new_id
+    assert client.get(f"/api/memories/{old_id}").status_code == 404
 
 
 def test_review_authorization_and_rejection(client, agent_client, make_agent_with_key, semantic_geniffy):
@@ -226,6 +225,7 @@ def test_consolidation_lifecycle(client, make_agent, semantic_geniffy):
     assert cons["status"] == "candidate" and cons["needs_review"] is True
     assert cons["derived"] is True
     assert "derived" in cons["summary"].lower()
+    assert cons["retrieval_status"] == "available" and CACHE_OLD in cons["summary"]
     assert cons["source_memory_ids"] == ids
     by_id = {s["id"]: s for s in cons["sources"]}
     assert by_id[ids[0]]["agent_id"] == "alpha" and by_id[ids[1]]["agent_id"] == "beta"
@@ -243,6 +243,7 @@ def test_consolidation_lifecycle(client, make_agent, semantic_geniffy):
     client.patch(f"/api/memories/{ids[0]}", json={"text": CACHE_OLD + " with corrected measurement window", "agent_id": "beta"})
     detail = client.get(f"/api/agent/consolidations/{cons['id']}").json()
     assert detail["status"] == "stale"
+    assert detail["retrieval_status"] == "degraded" and CACHE_OLD not in detail["summary"]
     assert client.get(f"/api/memories/{ids[0]}").json()["history"]
 
     # stale cannot be approved directly

@@ -369,6 +369,7 @@ def list_relationships(
     agent_id: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    visibility_filter=None,
 ) -> tuple[list[MemoryRelationship], int]:
     query = select(MemoryRelationship).order_by(
         MemoryRelationship.created_at.desc(), MemoryRelationship.id.desc()
@@ -386,9 +387,10 @@ def list_relationships(
         )
     if agent_id:
         query = query.where(MemoryRelationship.actor_agent_id == agent_id)
-    total = len(db.scalars(query).all())
-    rows = list(db.scalars(query.limit(limit).offset(offset)).all())
-    return rows, total
+    rows = db.scalars(query).all()
+    if visibility_filter is not None:
+        rows = [row for row in rows if visibility_filter(row)]
+    return rows[offset : offset + limit], len(rows)
 
 
 def _contradiction_evidence(new_text: str, old_text: str, metrics: dict) -> dict | None:
@@ -444,7 +446,7 @@ def _category_of(memory_dict: dict) -> str | None:
     return category.strip().lower() if isinstance(category, str) else None
 
 
-def analyze_new_memory(db: Session, memory_id: int, actor_agent_id: str | None) -> dict:
+def analyze_new_memory(db: Session, memory_id: int, actor_agent_id: str | None, *, principal=None) -> dict:
     """Best-effort relationship analysis for a newly created memory.
 
     One Geniffy search supplies candidates; all judgements are local and
@@ -460,7 +462,9 @@ def analyze_new_memory(db: Session, memory_id: int, actor_agent_id: str | None) 
         return result
     query = f"{record.title or ''} {record.content}".strip()[:500]
     try:
-        candidates = memory_service.search_memories(db, query, MAX_CANDIDATES, actor_agent_id)
+        candidates = memory_service.search_memories(
+            db, query, MAX_CANDIDATES, actor_agent_id, workspace_id=record.workspace_id, principal=principal
+        )
     except ValueError:
         raise
     except Exception as error:  # Geniffy unavailable: skip analysis gracefully
@@ -478,7 +482,7 @@ def analyze_new_memory(db: Session, memory_id: int, actor_agent_id: str | None) 
         if not other_id or other_id == memory_id:
             continue
         other = memory_repository.get_by_id(db, other_id, include_deleted=True)
-        if other is None or other.deleted_at is not None:
+        if other is None or other.workspace_id != record.workspace_id or not memory_service._retrievable(other):
             continue
         metrics = memory_service._text_similarity(
             record.title, record.content, candidate.get("title"), candidate.get("text") or candidate.get("content")
@@ -512,7 +516,7 @@ def analyze_new_memory(db: Session, memory_id: int, actor_agent_id: str | None) 
         # are near-identical except for one conflicting claim (PostgreSQL
         # vs SQLite, 30s vs 300s, complete vs incomplete) contradict; they
         # are not duplicates.
-        contradiction = _contradiction_evidence(record.content, other.content or "", metrics)
+        contradiction = _contradiction_evidence(record.content, candidate["content"], metrics)
         if contradiction is not None:
             _record(
                 REL_CONTRADICTS,
@@ -589,11 +593,11 @@ def analyze_new_memory(db: Session, memory_id: int, actor_agent_id: str | None) 
     return result
 
 
-def analyze_memory_best_effort(db: Session, memory_id: int, actor_agent_id: str | None) -> dict:
+def analyze_memory_best_effort(db: Session, memory_id: int, actor_agent_id: str | None, *, principal=None) -> dict:
     """Wrapper used by creation paths: never raises, never blocks the
     caller's completed work. Rolls back partial analysis state on error."""
     try:
-        return analyze_new_memory(db, memory_id, actor_agent_id)
+        return analyze_new_memory(db, memory_id, actor_agent_id, principal=principal)
     except Exception as error:
         try:
             db.rollback()
