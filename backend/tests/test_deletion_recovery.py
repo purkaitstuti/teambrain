@@ -35,13 +35,26 @@ def test_concurrent_save_and_deletion_waits_for_save(db_setup, fake_geniffy, mon
     def save(*args, **kwargs):
         entered.set()
         assert release.wait(10)
-        remote.add(123)
+        remote.add("source-123")
+        fake_geniffy.sources["source-123"] = {"id": "source-123", "external_id": kwargs.get("external_id"), "status": "learned"}
         return {"id": 123, "source_id": "source-123"}
     monkeypatch.setattr(memory_service.geniffy_service, "save_memory", save)
-    def remote_delete(memory_id):
-        remote.remove(memory_id)
+    monkeypatch.setattr(
+        memory_service.geniffy_service,
+        "get_source_by_external_id",
+        lambda key: next((s for s in fake_geniffy.sources.values() if s.get("external_id") == key), None)
+        or (_ for _ in ()).throw(NotFoundError("missing")),
+    )
+    monkeypatch.setattr(
+        memory_service.geniffy_service,
+        "get_source",
+        lambda sid: fake_geniffy.sources[sid] if sid in fake_geniffy.sources else (_ for _ in ()).throw(NotFoundError("missing")),
+    )
+    def remote_delete(source_id):
+        remote.remove(source_id)
+        fake_geniffy.sources.pop(source_id, None)
         fake_geniffy.delete_calls += 1
-    monkeypatch.setattr(memory_service.geniffy_service, "delete_memory", remote_delete)
+    monkeypatch.setattr(memory_service.geniffy_service, "delete_source", remote_delete)
     def create():
         with db_setup["factory"]() as db:
             return memory_service.create_memory(db, "race", None, None)
@@ -76,8 +89,9 @@ def test_uncertain_save_remains_pending_then_recovers_by_external_id(db_setup, f
         assert db.get(Memory, memory_id).deleted_at is None
         monkeypatch.setattr(memory_service.geniffy_service, "get_source_by_external_id", lambda external_id: {"id": "late-source", "status": "reading"})
         assert memory_service.delete_memory(db, memory_id)["status"] == "pending"
-        monkeypatch.setattr(memory_service.geniffy_service, "get_source_by_external_id", lambda external_id: {"id": "late-source", "status": "learned"})
-        fake_geniffy.search_results = [{"id": 321, "source": {"id": "late-source"}}]
+        ext_id = db.get(Memory, memory_id).extra_metadata["external_id"]
+        fake_geniffy.sources["late-source"] = {"id": "late-source", "external_id": ext_id, "status": "learned"}
+        monkeypatch.setattr(memory_service.geniffy_service, "get_source_by_external_id", lambda external_id: fake_geniffy.sources["late-source"] if "late-source" in fake_geniffy.sources else (_ for _ in ()).throw(NotFoundError("missing")))
         assert memory_service.delete_memory(db, memory_id)["status"] == "deleted"
         assert db.get(Memory, memory_id).geniffy_source_id == "late-source"
         assert fake_geniffy.save_calls == 1
@@ -92,18 +106,20 @@ def test_restart_and_delayed_index_recovery(db_setup, fake_geniffy):
         assert memory_service.delete_memory(db, memory_id)["status"] == "pending"
     with db_setup["factory"]() as db:
         assert db.get(Memory, memory_id).extra_metadata["deletion_pending"] is True
+        fake_geniffy.sources["source"] = {"id": "source", "external_id": None, "status": "learned"}
         fake_geniffy.search_results = [GeniffyMemory(id=412, text="delayed", kind="detail", source=SourceRef(id="source", kind="note", title=""))]
         job_service.enqueue_pending_deletions(db)
         assert job_service.process_due_jobs(db, max_jobs=1)["completed"] == 1
         row = db.get(Memory, memory_id)
         db.refresh(row)
         assert row.deleted_at is not None and not row.extra_metadata.get("deletion_pending")
-        assert row.geniffy_id == 412 and row.geniffy_source_id == "source"
+        assert row.geniffy_source_id == "source"
 
 
 def test_provider_outage_and_exhausted_deletion_retries_recover(db_setup, fake_geniffy):
     with db_setup["factory"]() as db:
-        m = Memory(content="outage", geniffy_id=619, extra_metadata={})
+        m = Memory(content="outage", geniffy_source_id="source-619", geniffy_id=619, extra_metadata={})
+        fake_geniffy.sources["source-619"] = {"id": "source-619", "external_id": None, "status": "learned"}
         db.add(m)
         db.commit()
         memory_id = m.id
@@ -128,19 +144,22 @@ def test_provider_outage_and_exhausted_deletion_retries_recover(db_setup, fake_g
 
 def test_duplicate_delete_and_remote_success_before_local_failure(db_setup, fake_geniffy, monkeypatch):
     with db_setup["factory"]() as db:
-        m = Memory(content="crash", geniffy_id=812, extra_metadata={})
+        m = Memory(content="crash", geniffy_source_id="source-812", geniffy_id=812, extra_metadata={})
+        fake_geniffy.sources["source-812"] = {"id": "source-812", "external_id": None, "status": "learned"}
         db.add(m)
         db.commit()
         memory_id = m.id
         original_commit = db.commit
-        def delete_then_fail(memory_id):
+        original_delete_source = memory_service.geniffy_service.delete_source
+        def delete_then_fail(source_id):
+            fake_geniffy.sources.pop(source_id, None)
             monkeypatch.setattr(db, "commit", lambda: (_ for _ in ()).throw(RuntimeError("local write failed")))
-        monkeypatch.setattr(memory_service.geniffy_service, "delete_memory", delete_then_fail)
+        monkeypatch.setattr(memory_service.geniffy_service, "delete_source", delete_then_fail)
         with pytest.raises(RuntimeError, match="local write failed"):
             memory_service.delete_memory(db, memory_id)
         db.rollback()
         monkeypatch.setattr(db, "commit", original_commit)
-        monkeypatch.setattr(memory_service.geniffy_service, "delete_memory", lambda memory_id: (_ for _ in ()).throw(NotFoundError("gone", status=404)))
+        monkeypatch.setattr(memory_service.geniffy_service, "delete_source", original_delete_source)
         assert memory_service.delete_memory(db, memory_id)["status"] == "deleted"
         assert memory_service.delete_memory(db, memory_id)["already_deleted"] is True
         job_service.enqueue(db, "geniffy_delete", {"memory_id": memory_id})
@@ -148,3 +167,34 @@ def test_duplicate_delete_and_remote_success_before_local_failure(db_setup, fake
         assert job_service.process_due_jobs(db, max_jobs=2)["completed"] == 2
         db.refresh(m)
         assert m.geniffy_id == 812 and not m.extra_metadata.get("deletion_pending")
+
+
+def test_delete_source_removes_derived_facts_and_preserves_unrelated_sources(db_setup, fake_geniffy):
+    with db_setup["factory"]() as db:
+        target = memory_service.create_memory(db, "target content", None, None)
+        unrelated = memory_service.create_memory(db, "unrelated content", None, None)
+        target_row = db.get(Memory, target["id"])
+        unrelated_row = db.get(Memory, unrelated["id"])
+        target_sid = target_row.geniffy_source_id
+        unrelated_sid = unrelated_row.geniffy_source_id
+
+        # Simulate multiple derived facts in Geniffy from the target source and one from unrelated source
+        fake_geniffy.search_results = [
+            GeniffyMemory(id=101, text="fact 1", kind="detail", source=SourceRef(id=target_sid, kind="note", title="")),
+            GeniffyMemory(id=102, text="fact 2", kind="detail", source=SourceRef(id=target_sid, kind="note", title="")),
+            GeniffyMemory(id=201, text="unrelated fact", kind="detail", source=SourceRef(id=unrelated_sid, kind="note", title="")),
+        ]
+
+        res = memory_service.delete_memory(db, target["id"])
+        assert res["status"] == "deleted"
+        assert res["geniffy_deleted"] is True
+        assert target_sid not in fake_geniffy.sources
+        assert unrelated_sid in fake_geniffy.sources
+
+        db.refresh(target_row)
+        db.refresh(unrelated_row)
+        assert target_row.deleted_at is not None
+        assert unrelated_row.deleted_at is None
+        listed_ids = [m["id"] for m in memory_service.list_memories(db)["memories"]]
+        assert target["id"] not in listed_ids
+        assert unrelated["id"] in listed_ids

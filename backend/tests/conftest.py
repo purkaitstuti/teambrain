@@ -176,6 +176,8 @@ def db_setup(tmp_path, monkeypatch):
             session.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setattr("app.db.database.get_engine", lambda: engine)
     yield {"engine": engine, "factory": factory, "url": url, "db_file": db_file}
     app.dependency_overrides.clear()
     engine.dispose()
