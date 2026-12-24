@@ -20,13 +20,19 @@ def _get_memory_space():
     return _memory_space
 
 
-def save_memory(text: str, title: str | None = None, agent_labels: dict[str, str] | None = None):
+import uuid
+
+
+def save_memory(text: str, title: str | None = None, agent_labels: dict[str, str] | None = None, external_id: str | None = None):
     memory = _get_memory_space()
-    source = memory.memories.add(text, title=title, labels=agent_labels)
+    if external_id is None:
+        external_id = str(uuid.uuid4())
+    source = memory.memories.add(text, title=title, labels=agent_labels, external_id=external_id)
     memory.sources.wait(source.id)
     return {
         "source_id": source.id,
-        "status": "learned"
+        "status": "learned",
+        "external_id": external_id,
     }
 
 

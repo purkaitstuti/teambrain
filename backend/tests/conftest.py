@@ -34,11 +34,11 @@ class FakeGeniffy:
         self.context_text = "fake geniffy context"
         self.known_memories = {}
 
-    def save_memory(self, text, title=None, labels=None):
+    def save_memory(self, text, title=None, labels=None, external_id=None):
         self.save_calls += 1
         if self.fail_save:
             raise RuntimeError("Geniffy unavailable (mocked)")
-        return {"source_id": f"hash-{self.save_calls}", "status": "learned"}
+        return {"source_id": f"hash-{self.save_calls}", "status": "learned", "external_id": external_id}
 
     def correct_memory(self, memory_id, text):
         self.correct_calls += 1

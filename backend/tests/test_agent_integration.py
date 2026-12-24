@@ -25,7 +25,7 @@ class SemanticFakeGeniffy:
         self.fail_context = False
         self.fail_search = False
 
-    def save_memory(self, text, title=None, labels=None):
+    def save_memory(self, text, title=None, labels=None, external_id=None):
         if self.fail_save:
             raise RuntimeError("Geniffy unavailable (mocked)")
         self._next_id += 1

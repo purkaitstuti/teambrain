@@ -1,5 +1,6 @@
 import os
 import re
+import uuid
 from datetime import datetime, timezone
 
 from fastapi.encoders import jsonable_encoder
@@ -287,6 +288,13 @@ def create_memory(
     workspace_id: int | None = None,
 ) -> dict:
     agent_id = _resolve_agent_id(db, agent_id)
+    # Generate a stable external_id for Geniffy idempotency.
+    # Persist it in metadata before calling Geniffy so retries reuse it.
+    merged_metadata = dict(metadata or {})
+    external_id = merged_metadata.get("external_id")
+    if not external_id:
+        external_id = str(uuid.uuid4())
+        merged_metadata["external_id"] = external_id
     memory = Memory(
         title=title,
         content=text,
@@ -294,14 +302,14 @@ def create_memory(
         agent_id=agent_id,
         human_user_id=human_user_id,
         workspace_id=workspace_id,
-        extra_metadata=dict(metadata or {}),
+        extra_metadata=merged_metadata,
         sync_status=SYNC_PENDING,
         sync_attempts=0,
     )
     memory_repository.create(db, memory)
     labels = get_agent_labels(db, agent_id) if agent_id else None
     try:
-        result = geniffy_service.save_memory(text, title, labels)
+        result = geniffy_service.save_memory(text, title, labels, external_id=external_id)
         _apply_geniffy_result(memory, result)
         db.commit()
         db.refresh(memory)
@@ -352,8 +360,9 @@ def retry_sync(db: Session, memory_id: int) -> dict:
     if memory.geniffy_source_id or memory.geniffy_id:
         return memory_to_dict(db, _mark_synced(db, memory))
     labels = get_agent_labels(db, memory.agent_id) if memory.agent_id else None
+    external_id = (memory.extra_metadata or {}).get("external_id")
     try:
-        result = geniffy_service.save_memory(memory.content, memory.title, labels)
+        result = geniffy_service.save_memory(memory.content, memory.title, labels, external_id=external_id)
         _apply_geniffy_result(memory, result)
         db.commit()
         db.refresh(memory)

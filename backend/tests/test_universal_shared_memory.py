@@ -26,7 +26,7 @@ class ThreadSafeFakeGeniffy:
         self.fail_search = False
         self.fail_context = False
 
-    def save_memory(self, text, title=None, labels=None):
+    def save_memory(self, text, title=None, labels=None, external_id=None):
         with self._lock:
             if self.fail_save:
                 raise RuntimeError("Geniffy temporary outage")

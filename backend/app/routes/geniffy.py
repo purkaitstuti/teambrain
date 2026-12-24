@@ -84,6 +84,8 @@ def create_memory(
                 workspace_service.require_workspace_access(db, workspace_id, human_user_id=principal.human.user_id, permission="knowledge.create")
             elif principal.is_agent:
                 workspace_service.require_workspace_access(db, workspace_id, agent_id=principal.agent_id, permission="knowledge.create")
+            elif principal.can_administer:
+                pass  # Administrators bypass workspace permission checks
             else:
                 raise HTTPException(status_code=403, detail="Workspace access requires human or agent authentication.")
         except workspace_service.WorkspacePermissionError:

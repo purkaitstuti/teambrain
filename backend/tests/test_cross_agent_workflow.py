@@ -29,7 +29,7 @@ class SemanticFakeGeniffy:
         self.store = []
         self._next_id = 1000
 
-    def save_memory(self, text, title=None, labels=None):
+    def save_memory(self, text, title=None, labels=None, external_id=None):
         self._next_id += 1
         source_id = f"hash-{self._next_id}"
         self.store.append(
