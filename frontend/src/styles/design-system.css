@@ -2024,10 +2024,10 @@ h1, h2 {
 
 .hero.tb-overview-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.95fr);
+  grid-template-columns: minmax(0, 1.08fr) minmax(300px, 1fr);
   gap: 28px;
   align-items: center;
-  padding: 28px 32px;
+  padding: 28px 36px;
   background: #270D20;
   border: 1.5px solid #7B2857;
   box-shadow: 0 20px 44px rgba(39, 13, 32, 0.2);
@@ -2057,26 +2057,56 @@ h1, h2 {
 .tb-scene-stage {
   position: relative;
   width: 100%;
-  max-width: 460px;
+  max-width: 470px;
   aspect-ratio: 4 / 3;
-  border-radius: 18px;
-  background: #270D20;
-  border: 1.5px solid #D95B96;
-  box-shadow: 0 18px 42px rgba(39, 13, 32, 0.45), 0 0 0 4px rgba(123, 40, 87, 0.45);
+  background: transparent;
+  border: none;
+  box-shadow: none;
   overflow: visible;
+  isolation: isolate;
+}
+
+.tb-scene-stage::before {
+  content: "";
+  position: absolute;
+  inset: -6%;
+  background: radial-gradient(
+    ellipse 68% 64% at 50% 52%,
+    rgba(217, 91, 150, 0.2) 0%,
+    rgba(123, 40, 87, 0.14) 52%,
+    transparent 82%
+  );
+  pointer-events: none;
+  z-index: 0;
 }
 
 .tb-scene-img {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
-  border-radius: 17px;
+  mix-blend-mode: lighten;
+  filter: contrast(1.06) saturate(1.1);
+  -webkit-mask-image: radial-gradient(
+    ellipse 70% 68% at 50% 51%,
+    #000 44%,
+    rgba(0, 0, 0, 0.72) 66%,
+    transparent 94%
+  );
+  mask-image: radial-gradient(
+    ellipse 70% 68% at 50% 51%,
+    #000 44%,
+    rgba(0, 0, 0, 0.72) 66%,
+    transparent 94%
+  );
 }
 
 .tb-scene-particles {
   position: absolute;
   inset: 0;
+  z-index: 2;
   width: 100%;
   height: 100%;
   pointer-events: none;
@@ -2086,6 +2116,7 @@ h1, h2 {
   position: absolute;
   left: 41%;
   top: 60%;
+  z-index: 2;
   width: 56px;
   height: 36px;
   border-radius: 50%;
@@ -2101,6 +2132,7 @@ h1, h2 {
 
 .tb-holo-tag {
   position: absolute;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2136,6 +2168,7 @@ h1, h2 {
 
 .tb-float-card {
   position: absolute;
+  z-index: 3;
   background: #FFFFFF;
   border: 1.5px solid #D95B96;
   border-radius: 11px;
@@ -2168,7 +2201,8 @@ h1, h2 {
 
 .tb-float-left {
   bottom: 4%;
-  left: -2%;
+  left: 0;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2176,8 +2210,9 @@ h1, h2 {
 }
 
 .tb-float-right {
-  bottom: 2%;
-  right: -2%;
+  bottom: 4%;
+  right: 0;
+  z-index: 3;
   width: 146px;
   display: flex;
   flex-direction: column;
