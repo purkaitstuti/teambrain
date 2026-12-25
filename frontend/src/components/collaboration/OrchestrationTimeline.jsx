@@ -1,5 +1,5 @@
 import AgentLogo from "../AgentLogo";
-import { Activity, AlertCircle, Loader2, CheckCircle2 } from "lucide-react";
+import { Activity, AlertCircle, Loader2, CheckCircle2, Play } from "lucide-react";
 
 export default function OrchestrationTimeline({ run, assignments, onInvoke, onDeliver, onRequestReview, busy }) {
   const items = assignments || [];

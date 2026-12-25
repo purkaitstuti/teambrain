@@ -1,6 +1,6 @@
 import AgentLogo from "../AgentLogo";
 import { useState } from "react";
-import { Clock, CheckCircle2 } from "lucide-react";
+import { Clock, CheckCircle2, Play } from "lucide-react";
 
 export default function OrchestrationStart({ workspace, onStart, onCancel, busy, form, onSetForm }) {
   const [provider, setProvider] = useState("openai");
