@@ -3706,14 +3706,16 @@ strong:has(> .agent-logo:first-child) {
 .agent-select { display: flex; align-items: center; min-width: 0; gap: 4px; }
 .agent-select select { flex: 1; min-width: 0; }
 
-/* Keep official monochrome agent logos (Cursor #edecec, ChatGPT light/dark adaptive) legible on both #FFFFFF and #270D20/#7B2857 surfaces */
+/* Keep official monochrome agent logos (Cursor #edecec, ChatGPT light/dark adaptive) legible on both light and dark surfaces */
 img.agent-logo[src*="cursor"] {
   filter: brightness(0.16);
 }
+html[data-theme="dark"] img.agent-logo[src*="cursor"],
 :is(.agent-connection-card, .memory-card, .project-card, .overview-stat-card, .handoff-card, .memory-item-card, .decision-card, .continue-ai-card, .tb-branch-agent-card, .tb-platforms button, .tb-terminal, .activity-icon, .nav-item.active) img.agent-logo[src*="cursor"] {
   filter: none;
 }
 @media (prefers-color-scheme: light) {
+  html[data-theme="dark"] img.agent-logo[src*="chatgpt"],
   :is(.agent-connection-card, .memory-card, .project-card, .overview-stat-card, .handoff-card, .memory-item-card, .decision-card, .continue-ai-card, .tb-branch-agent-card, .tb-platforms button, .tb-terminal, .activity-icon, .nav-item.active) img.agent-logo[src*="chatgpt"],
   svg image.agent-logo[href*="chatgpt"] {
     filter: brightness(0) invert(1);
@@ -3723,6 +3725,7 @@ img.agent-logo[src*="cursor"] {
   img.agent-logo[src*="chatgpt"] {
     filter: brightness(0);
   }
+  html[data-theme="dark"] img.agent-logo[src*="chatgpt"],
   :is(.agent-connection-card, .memory-card, .project-card, .overview-stat-card, .handoff-card, .memory-item-card, .decision-card, .continue-ai-card, .tb-branch-agent-card, .tb-platforms button, .tb-terminal, .activity-icon, .nav-item.active) img.agent-logo[src*="chatgpt"] {
     filter: none;
   }

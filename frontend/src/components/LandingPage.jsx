@@ -9,10 +9,12 @@ import {
   Layers,
   Lock,
   MessageSquare,
+  Moon,
   Plug,
   RefreshCw,
   Search,
   Shield,
+  Sun,
   Sparkles,
   Users,
   X,
@@ -140,7 +142,7 @@ const FEATURES = [
   },
 ];
 
-export default function LandingPage({ onLoggedIn }) {
+export default function LandingPage({ onLoggedIn, theme = "light", onToggleTheme }) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
   const openLogin = () => setAuthModalOpen(true);
@@ -185,6 +187,18 @@ export default function LandingPage({ onLoggedIn }) {
             <a href="#features">Features</a>
           </nav>
           <div className="lp-nav-actions">
+            {onToggleTheme && (
+              <button
+                type="button"
+                className="tb-theme-toggle"
+                onClick={onToggleTheme}
+                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              >
+                {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                <span className="tb-theme-label">{theme === "dark" ? "Light" : "Dark"}</span>
+              </button>
+            )}
             <button type="button" className="lp-btn-ghost" onClick={openLogin}>
               Sign In
             </button>

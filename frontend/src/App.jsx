@@ -10,7 +10,7 @@ import {
   Copy, ExternalLink, Edit, Trash2, Save, Eye,
   Users, User, UserPlus, UserCheck, UserX, Shield,
   BadgeCheck, BadgeX, Settings, ArrowRightLeft,
-  KeyRound, LogOut, Lock, MessageSquare, Bell, LayoutDashboard, Check
+  KeyRound, LogOut, Lock, MessageSquare, Bell, LayoutDashboard, Check, Sun, Moon
 } from "lucide-react";
 import {
   checkHealth,
@@ -123,8 +123,8 @@ function formatTimestamp(ts) {
   }
 }
 
-function GoogleLoginGate({ onLoggedIn }) {
-  return <LandingPage onLoggedIn={onLoggedIn} />;
+function GoogleLoginGate({ onLoggedIn, theme, onToggleTheme }) {
+  return <LandingPage onLoggedIn={onLoggedIn} theme={theme} onToggleTheme={onToggleTheme} />;
 }
 
 function MemoryCard({ memory, onClick, onRetry, projectName }) {
@@ -727,6 +727,27 @@ function App() {
   const [launcherState, setLauncherState] = useState(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("teambrain_theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const toggleTheme = () => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", theme === "dark" ? "#0D060B" : "#FFFFFF");
+    }
+    try {
+      localStorage.setItem("teambrain_theme", theme);
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+  }, [theme]);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState(null);
   const [settingsDraft, setSettingsDraft] = useState({ name: "", description: "", status: "active" });
@@ -2272,7 +2293,7 @@ function App() {
   }
 
   if (!isAuthenticated) {
-    return <GoogleLoginGate onLoggedIn={handleHumanLoggedIn} />;
+    return <GoogleLoginGate onLoggedIn={handleHumanLoggedIn} theme={theme} onToggleTheme={toggleTheme} />;
   }
 
   return (
@@ -2288,6 +2309,8 @@ function App() {
         connectionIndicator={getConnectionIndicator()}
         humanUser={humanUser}
         onLogout={handleLogout}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
 
       <AgentDirectory.Provider value={connectedAgents}>
@@ -2297,6 +2320,18 @@ function App() {
               <p className="muted">TEAMBRAIN / {pageLabels[activeNav] || "WORKSPACE"}</p>
               <h1>{pageMeta.title}</h1>
               <p className="subtitle">{pageMeta.subtitle}</p>
+            </div>
+            <div className="tb-header-actions">
+              <button
+                type="button"
+                className="tb-theme-toggle"
+                onClick={toggleTheme}
+                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              >
+                {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                <span className="tb-theme-label">{theme === "dark" ? "Light" : "Dark"}</span>
+              </button>
             </div>
           </header>
 

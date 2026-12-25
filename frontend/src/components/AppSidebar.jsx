@@ -10,8 +10,10 @@ import {
   History,
   LogOut,
   Menu,
+  Moon,
   Plug,
   Settings,
+  Sun,
   X,
 } from "lucide-react";
 import TeamBrainLogo from "./TeamBrainLogo";
@@ -47,6 +49,8 @@ export default function AppSidebar({
   connectionIndicator,
   humanUser,
   onLogout,
+  theme = "light",
+  onToggleTheme,
 }) {
   const initials = (humanUser?.name || humanUser?.email || "U")
     .split(/\s+/)
@@ -64,14 +68,27 @@ export default function AppSidebar({
       {/* Mobile top bar */}
       <div className="tb-mobile-bar">
         <TeamBrainLogo size={24} />
-        <button
-          type="button"
-          className="tb-icon-btn"
-          onClick={() => onToggleMobile(!mobileOpen)}
-          aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
-        >
-          {mobileOpen ? <X size={18} /> : <Menu size={18} />}
-        </button>
+        <div className="tb-mobile-actions">
+          {onToggleTheme && (
+            <button
+              type="button"
+              className="tb-icon-btn tb-theme-icon-btn"
+              onClick={onToggleTheme}
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            >
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="tb-icon-btn"
+            onClick={() => onToggleMobile(!mobileOpen)}
+            aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
+          >
+            {mobileOpen ? <X size={18} /> : <Menu size={18} />}
+          </button>
+        </div>
       </div>
 
       {mobileOpen && (
@@ -141,6 +158,18 @@ export default function AppSidebar({
             )}
           </div>
           <div className="tb-bottom-actions">
+            {onToggleTheme && (
+              <button
+                type="button"
+                className="secondary tb-bottom-btn tb-bottom-theme-btn"
+                onClick={onToggleTheme}
+                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              >
+                {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+                {!collapsed && <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>}
+              </button>
+            )}
             <button
               type="button"
               className="secondary tb-bottom-btn"
