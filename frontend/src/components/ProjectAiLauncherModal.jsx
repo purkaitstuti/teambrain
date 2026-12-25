@@ -9,6 +9,7 @@ import {
   Loader2,
   RefreshCw,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { fetchProjectHandoffContext, launchProjectInAi } from "../services/api";
@@ -33,6 +34,7 @@ export default function ProjectAiLauncherModal({
   initialTab = "handoff",
   onClose,
   onLaunched,
+  onRemoveAgent,
 }) {
   const availableWorkspaces = useMemo(() => {
     if (!agent) return workspaces;
@@ -372,7 +374,17 @@ export default function ProjectAiLauncherModal({
 
         {activeTab === "mcp" && <McpSetup agent={current} project={selectedWorkspace} error={statusError} />}
 
-        <div className="modal-actions">
+        <div className="modal-actions" style={{ justifyContent: "space-between" }}>
+          {onRemoveAgent ? (
+            <button
+              type="button"
+              className="secondary"
+              style={{ color: "#ef4444", borderColor: "rgba(239, 68, 68, 0.4)" }}
+              onClick={() => onRemoveAgent(agent)}
+            >
+              <Trash2 size={14} /> Remove Agent
+            </button>
+          ) : <span />}
           <button type="button" className="secondary" onClick={onClose}>
             Close
           </button>

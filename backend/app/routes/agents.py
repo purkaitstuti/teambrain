@@ -236,6 +236,41 @@ def attach_my_agent_workspace(
     return {"status": "attached", "agent": get_agent(db, agent_id)}
 
 
+@router.delete("/my/{agent_id}/workspaces/{workspace_id}")
+def detach_my_agent_workspace(
+    agent_id: str,
+    workspace_id: int,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_human),
+):
+    _require_owned_agent(db, principal, agent_id)
+    deleted = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.agent_id == agent_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Agent is not a member of this workspace")
+    return {"status": "detached", "agent": get_agent(db, agent_id)}
+
+
+@router.delete("/my/{agent_id}")
+def delete_my_agent(
+    agent_id: str,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_human),
+):
+    _require_owned_agent(db, principal, agent_id)
+    success = deactivate_agent(db, agent_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {"status": "deactivated", "agent_id": agent_id}
+
+
 def _require_self_or_admin(principal: Principal, agent_id: str) -> None:
     if principal.can_administer:
         return

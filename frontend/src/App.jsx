@@ -10,7 +10,7 @@ import {
   Copy, ExternalLink, Edit, Trash2, Save, Eye,
   Users, User, UserPlus, UserCheck, UserX, Shield,
   BadgeCheck, BadgeX, Settings, ArrowRightLeft,
-  KeyRound, LogOut, Lock, MessageSquare, Bell, LayoutDashboard
+  KeyRound, LogOut, Lock, MessageSquare, Bell, LayoutDashboard, Check
 } from "lucide-react";
 
 import {
@@ -30,6 +30,8 @@ import {
   rotateMyAgentKey,
   revokeMyAgentKey,
   attachMyAgentWorkspace,
+  detachMyAgentWorkspace,
+  removeMyAgent,
   getMemoryRelationships,
   listConsolidations,
   createConsolidation,
@@ -712,6 +714,11 @@ function App() {
   const [showConnectAgent, setShowConnectAgent] = useState(false);
   const [agentConnectBusy, setAgentConnectBusy] = useState(false);
   const [newAgentKeyResult, setNewAgentKeyResult] = useState(null);
+  const [agentKeyCopied, setAgentKeyCopied] = useState(false);
+  const [agentKeyCopyError, setAgentKeyCopyError] = useState("");
+  const [agentToRemove, setAgentToRemove] = useState(null);
+  const [removeAgentBusy, setRemoveAgentBusy] = useState(false);
+  const [removeAgentError, setRemoveAgentError] = useState("");
   const [newAgentForm, setNewAgentForm] = useState({
     name: "",
     platform: "chatgpt",
@@ -3305,6 +3312,39 @@ function App() {
                                 Revoke
                               </button>
                             )}
+                            {(() => {
+                              const attachedIds = agent.workspace_ids || [];
+                              const detachWsId = targetWs?.id && attachedIds.includes(targetWs.id)
+                                ? targetWs.id
+                                : attachedIds[0];
+                              return detachWsId ? (
+                                <button
+                                  type="button"
+                                  className="secondary"
+                                  onClick={async () => {
+                                    try {
+                                      await detachMyAgentWorkspace(agent.agent_id, detachWsId);
+                                      await loadConnectedAgents();
+                                    } catch (err) {
+                                      alert(err.message);
+                                    }
+                                  }}
+                                >
+                                  Remove from Project
+                                </button>
+                              ) : null;
+                            })()}
+                            <button
+                              type="button"
+                              className="secondary"
+                              style={{ color: "#ef4444", borderColor: "rgba(239, 68, 68, 0.4)" }}
+                              onClick={() => {
+                                setRemoveAgentError("");
+                                setAgentToRemove(agent);
+                              }}
+                            >
+                              <Trash2 size={13} /> Remove Agent
+                            </button>
                           </div>
                           {unattachedWorkspaces.length > 0 && (
                             <div className="agent-attach-row">
@@ -3950,7 +3990,33 @@ function App() {
                     <span>Agent <strong><AgentLogo platform={newAgentKeyResult.agent.platform} />{newAgentKeyResult.agent.agent_id}</strong> ({newAgentKeyResult.agent.platform}) connected!</span>
                   </div>
                   <p className="muted">Copy this API key now — it is shown once for your agent or MCP client configuration:</p>
-                  <pre className="metadata-json">{newAgentKeyResult.apiKey}</pre>
+                  {newAgentKeyResult.apiKey ? (
+                    <>
+                      <pre className="metadata-json">{newAgentKeyResult.apiKey}</pre>
+                      <div className="profile-result-actions" style={{ marginBottom: "0.75rem" }}>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={async () => {
+                            setAgentKeyCopyError("");
+                            try {
+                              await navigator.clipboard.writeText(newAgentKeyResult.apiKey);
+                              setAgentKeyCopied(true);
+                              setTimeout(() => setAgentKeyCopied(false), 2000);
+                            } catch {
+                              setAgentKeyCopyError("Failed to copy to clipboard. Please copy manually.");
+                            }
+                          }}
+                        >
+                          {agentKeyCopied ? <Check size={14} /> : <Copy size={14} />}
+                          {agentKeyCopied ? "Copied" : "Copy API Key"}
+                        </button>
+                      </div>
+                      {agentKeyCopyError && <div className="error-banner inline">{agentKeyCopyError}</div>}
+                    </>
+                  ) : (
+                    <p className="muted">For security, this key is shown only once. Rotate your key to generate and copy a new one.</p>
+                  )}
                   <p className="muted">MCP endpoint: <code>POST /api/mcp</code> with <code>Authorization: Bearer &lt;API_KEY&gt;</code></p>
                   <div className="modal-actions">
                     <button type="button" className="primary" onClick={() => setShowConnectAgent(false)}>Done</button>
@@ -4249,7 +4315,91 @@ function App() {
                 loadWorkspaceActivity(selectedWorkspace.workspace_id);
               }
             }}
+            onRemoveAgent={(agent) => {
+              setLauncherState(null);
+              setRemoveAgentError("");
+              setAgentToRemove(agent);
+            }}
           />
+        )}
+        {agentToRemove && (
+          <div className="modal-overlay" onClick={() => !removeAgentBusy && setAgentToRemove(null)}>
+            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+              <div className="modal-header">
+                <h2 style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                  <Trash2 size={18} style={{ color: "#ef4444" }} /> Remove Agent
+                </h2>
+                <button
+                  className="modal-close"
+                  onClick={() => !removeAgentBusy && setAgentToRemove(null)}
+                  aria-label="Close remove agent modal"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.75rem" }}>
+                <AgentLogo platform={agentToRemove.platform} />
+                <strong>{agentToRemove.name}</strong>
+                <span className="muted">({agentToRemove.agent_id})</span>
+              </div>
+              {(agentToRemove.workspace_ids || []).length > 0 && (
+                <div style={{ marginBottom: "0.75rem" }}>
+                  <p className="muted" style={{ marginBottom: "0.25rem" }}>Associated projects:</p>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                    {(agentToRemove.workspace_ids || []).map((wsId) => {
+                      const ws = workspaces.find((w) => w.id === wsId);
+                      return (
+                        <span key={wsId} className="badge">
+                          {ws ? ws.name : `Project #${wsId}`}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div className="error-banner inline" style={{ marginBottom: "0.75rem" }}>
+                <AlertCircle size={16} />
+                <span>TeamBrain access for this agent will be revoked immediately (API keys and OAuth tokens invalidated).</span>
+              </div>
+              <p className="muted" style={{ marginBottom: "1rem" }}>
+                Previously contributed project memories, attribution, tasks, and audit history will remain intact.
+              </p>
+              {removeAgentError && <div className="error-banner inline">{removeAgentError}</div>}
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={removeAgentBusy}
+                  onClick={() => setAgentToRemove(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  style={{ backgroundColor: "#ef4444", borderColor: "#ef4444" }}
+                  disabled={removeAgentBusy}
+                  onClick={async () => {
+                    if (removeAgentBusy) return;
+                    setRemoveAgentBusy(true);
+                    setRemoveAgentError("");
+                    try {
+                      await removeMyAgent(agentToRemove.agent_id);
+                      setAgentToRemove(null);
+                      await loadConnectedAgents();
+                    } catch (err) {
+                      setRemoveAgentError(err.message || "Failed to remove agent");
+                    } finally {
+                      setRemoveAgentBusy(false);
+                    }
+                  }}
+                >
+                  {removeAgentBusy ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
+                  {removeAgentBusy ? "Removing..." : "Remove Agent"}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </main>
       </AgentDirectory.Provider>

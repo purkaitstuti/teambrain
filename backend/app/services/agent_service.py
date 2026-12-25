@@ -388,7 +388,17 @@ def deactivate_agent(db: Session, agent_id: str) -> bool:
     agent = agent_repository.get_by_agent_id(db, agent_id)
     if agent is None:
         return False
+    now = utcnow()
     agent.active = False
+    agent.api_key_hash = None
+    agent.api_key_revoked_at = now
+    db.query(McpOAuthToken).filter(
+        McpOAuthToken.agent_id == agent_id,
+        McpOAuthToken.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
+    db.query(WorkspaceMembership).filter(
+        WorkspaceMembership.agent_id == agent_id,
+    ).delete(synchronize_session=False)
     agent_repository.save(db, agent)
     return True
 

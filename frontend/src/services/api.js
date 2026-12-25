@@ -549,6 +549,18 @@ export async function attachMyAgentWorkspace(agentId, workspaceId, role = "membe
   });
 }
 
+export async function detachMyAgentWorkspace(agentId, workspaceId) {
+  return request(`/api/agents/my/${encodeURIComponent(agentId)}/workspaces/${encodeURIComponent(workspaceId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function removeMyAgent(agentId) {
+  return request(`/api/agents/my/${encodeURIComponent(agentId)}`, {
+    method: "DELETE",
+  });
+}
+
 // -- administrator authentication & agent credentials -----------------------
 
 export async function adminLogin(username, password) {
