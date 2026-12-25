@@ -1,4 +1,5 @@
-import { Bot, User, Activity, Clock, Send, Lock, Check } from "lucide-react";
+import AgentLogo from "../AgentLogo";
+import { User, Activity, Clock, Send, Lock, Check } from "lucide-react";
 import { formatTimestamp } from "./formatTimestamp";
 
 export default function CollaborationMessage({ message }) {
@@ -35,7 +36,7 @@ export default function CollaborationMessage({ message }) {
     >
       <div className="message-header">
         <div className="message-author">
-          {isAgent ? <Bot size={14} /> : <User size={14} />}
+          {isAgent ? <AgentLogo platform={author.platform} agentId={author.agent_id} /> : <User size={14} />}
           <span className="author-name">{author.name || author.user_id || author.agent_id || "Unknown"}</span>
           {author.platform && (
             <span className="platform-tag">{author.platform}</span>
@@ -46,7 +47,7 @@ export default function CollaborationMessage({ message }) {
           {createdAt && <span className="time"><Clock size={11} /> {createdAt}</span>}
           {hasRecipient && (
             <span className="recipient-tag">
-              <Activity size={11} /> to {recipient.name || recipient.agent_id}
+              <Activity size={11} /> to <AgentLogo platform={recipient.platform} agentId={recipient.agent_id} />{recipient.name || recipient.agent_id}
             </span>
           )}
         </div>

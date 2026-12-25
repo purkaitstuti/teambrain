@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import { useMemo, useState } from "react";
 import { getPlatformAccent } from "./ProjectConnectionGraph";
 
@@ -76,7 +77,7 @@ export default function MemoryKnowledgeGraph({ memories = [], onSelectMemory }) 
                         {title.length > 34 ? `${title.slice(0, 33)}…` : title}
                       </span>
                       <span className="tb-kg-node-src">
-                        {m.agent_platform || (m.human_name ? "human" : "memory")}
+                        {m.agent_platform && <AgentLogo platform={m.agent_platform} size={13} />}{m.agent_platform || (m.human_name ? "human" : "memory")}
                       </span>
                     </button>
                   );
@@ -91,7 +92,7 @@ export default function MemoryKnowledgeGraph({ memories = [], onSelectMemory }) 
         {hoveredMem ? (
           <>
             <strong>{hoveredMem.title || "Untitled Memory"}</strong>
-            <span>· Source: {hoveredMem.source_attribution || hoveredMem.agent_name || hoveredMem.human_name || "TeamBrain"}</span>
+            <span>· Source: {(hoveredMem.agent_id || hoveredMem.agent_platform) && <AgentLogo agentId={hoveredMem.agent_id} platform={hoveredMem.agent_platform} />}{hoveredMem.source_attribution || hoveredMem.agent_name || hoveredMem.human_name || "TeamBrain"}</span>
             <span>· Sync: {hoveredMem.sync_status || "stored"}</span>
             <span className="muted-xs">(Click to open details &amp; history)</span>
           </>

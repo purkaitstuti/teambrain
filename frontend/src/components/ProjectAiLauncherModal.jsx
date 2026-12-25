@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import { useEffect, useMemo, useState } from "react";
 import { McpSetup, connection, useStatus } from "./McpSetup";
 import {
@@ -125,7 +126,7 @@ export default function ProjectAiLauncherModal({
           <div>
             <h2>Open Project in {platformLabel}</h2>
             <p className="muted activity-meta" style={{ marginTop: "4px" }}>
-              {agent.name} ({agent.agent_id})
+              <AgentLogo platform={agent.platform} size={18} />{agent.name} ({agent.agent_id})
             </p>
           </div>
           <button className="modal-close" onClick={onClose} aria-label="Close launcher modal">
@@ -213,7 +214,7 @@ export default function ProjectAiLauncherModal({
             className={`subnav ${activeTab === "launch" ? "active" : ""}`}
             onClick={() => setActiveTab("launch")}
           >
-            Open {platformLabel}
+            Open <AgentLogo platform={agent.platform} />{platformLabel}
           </button>
           <button
             type="button"
@@ -341,7 +342,7 @@ export default function ProjectAiLauncherModal({
               )}
               {launchUrl ? (
                 <button type="button" className="primary" onClick={handleOpenExternal}>
-                  <ExternalLink size={14} /> 2. Open {platformLabel}
+                  <ExternalLink size={14} /> 2. Open <AgentLogo platform={agent.platform} />{platformLabel}
                 </button>
               ) : (
                 <button

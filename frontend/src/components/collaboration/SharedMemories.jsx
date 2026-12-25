@@ -1,3 +1,4 @@
+import AgentLogo from "../AgentLogo";
 import { useState, useEffect, useCallback } from "react";
 import { Search, Filter, Loader2, AlertCircle, RefreshCw, Save, Lock, Bot, UserCheck, Tag, X } from "lucide-react";
 import { formatTimestamp } from "./formatTimestamp";
@@ -201,7 +202,7 @@ export default function SharedMemories({
                 )}
                 {(agentName || agentId) && (
                   <span className="meta-item agent-badge">
-                    <Bot size={11} />
+                    <AgentLogo platform={m.agent_platform} agentId={agentId} />
                     {agentName || agentId}
                     {agentPlatform && <span className="platform-tag">{agentPlatform}</span>}
                   </span>

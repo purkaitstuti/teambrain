@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import { useMemo, useState } from "react";
 
 const PLATFORM_ACCENTS = {
@@ -131,7 +132,7 @@ export default function ProjectConnectionGraph({
                 strokeOpacity={isHovered ? "0.95" : "0.5"}
                 strokeWidth={isHovered ? "1.8" : "1.2"}
               />
-              <circle cx="-52" cy="-7" r="3.5" fill={color} />
+              <AgentLogo platform={agent.platform} x={-62} y={-15} size={16} />
               <text x="-42" y="-3" fill="#F5F6FA" fontSize="11" fontWeight="600">
                 {agent.name.length > 14 ? `${agent.name.slice(0, 13)}…` : agent.name}
               </text>
@@ -146,7 +147,7 @@ export default function ProjectConnectionGraph({
       <div className="tb-proj-graph-inspector">
         {hoveredNode ? (
           <>
-            <strong style={{ color: hoveredNode.accent }}>{hoveredNode.agent.name}</strong>
+            <strong style={{ color: hoveredNode.accent }}><AgentLogo platform={hoveredNode.agent.platform} />{hoveredNode.agent.name}</strong>
             <span>{hoveredNode.agent.platform_info?.label || hoveredNode.agent.platform}</span>
             <span>· {hoveredNode.agent.integration_label}</span>
             <span>· Contributed: <strong>{hoveredNode.agent.memories_contributed ?? 0}</strong></span>

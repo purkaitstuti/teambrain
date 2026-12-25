@@ -1,3 +1,4 @@
+import AgentLogo, { AgentDirectory } from "./components/AgentLogo";
 
 import { useState, useEffect, useRef } from "react";
 import {
@@ -7,7 +8,7 @@ import {
   Send, RefreshCw, Wifi, WifiOff,
   ChevronRight, Clock, FileText, Tag,
   Copy, ExternalLink, Edit, Trash2, Save, Eye,
-  Users, UserPlus, UserCheck, UserX, Shield,
+  Users, User, UserPlus, UserCheck, UserX, Shield,
   BadgeCheck, BadgeX, Settings, ArrowRightLeft,
   KeyRound, LogOut, Lock, MessageSquare, Bell, LayoutDashboard
 } from "lucide-react";
@@ -227,7 +228,7 @@ function MemoryCard({ memory, onClick, onRetry, projectName }) {
           )}
           {(agentId || agentName) && (
             <span className="meta-item agent-badge">
-              <Bot size={12} />
+              <AgentLogo agentId={agentId} platform={memory.agent_platform} />
               {agentName || agentId}
               {agentPlatform && agentPlatform !== "custom" ? ` (${agentPlatform})` : ""}
             </span>
@@ -603,6 +604,7 @@ function MemoryDetailModal({ memory, onClose, onChanged }) {
                     <div className="metadata-item">
                       <dt>Contributing Agent</dt>
                       <dd>
+                        <AgentLogo agentId={agentId} platform={activeMem.agent_platform} />
                         {agentName && <span className="agent-name">{agentName}</span>}
                         {agentId && <span className="agent-id">({agentId})</span>}
                         {agentPlatform && <span className="meta-tag">{agentPlatform}</span>}
@@ -653,7 +655,7 @@ function MemoryDetailModal({ memory, onClose, onChanged }) {
                           {" · "}{rel.status}
                           {rel.needs_review ? " · needs review" : ""}
                           {rel.explanation ? <span> — {rel.explanation}</span> : null}
-                          {rel.actor_label ? <span className="muted"> · recorded by {rel.actor_label}</span> : null}
+                          {rel.actor_label ? <span className="muted"> · recorded by {rel.actor_agent_id && <AgentLogo agentId={rel.actor_agent_id} />}{rel.actor_label}</span> : null}
                         </li>
                       );
                     })}
@@ -671,7 +673,7 @@ function MemoryDetailModal({ memory, onClose, onChanged }) {
                         <dd>
                           <pre className="metadata-json">{h.text}</pre>
                           {h.status && <span className="status-badge">{h.status}</span>}
-                          {h.agent_id && <span className="meta-tag">{h.agent_id}</span>}
+                          {h.agent_id && <span className="meta-tag"><AgentLogo agentId={h.agent_id} />{h.agent_id}</span>}
                           {h.learned_at && <span className="meta-tag">{formatTimestamp(h.learned_at)}</span>}
                         </dd>
                       </div>
@@ -997,7 +999,7 @@ function App() {
                 <ul className="member-list">
                   {workspaceMembers.map((m) => (
                     <li key={m.id} className="member-item">
-                      <span className="member-role">{m.identity?.kind === "human" ? "👤" : "🤖"} {m.identity?.name || m.identity?.user_id || m.identity?.agent_id}</span>
+                      <span className="member-role">{m.identity?.kind === "human" ? "👤" : <AgentLogo platform={m.identity?.platform} agentId={m.identity?.agent_id} />} {m.identity?.name || m.identity?.user_id || m.identity?.agent_id}</span>
                       <span className="role-badge">{m.role}</span>
                     </li>
                   ))}
@@ -1084,7 +1086,7 @@ function App() {
                       <article key={`cw-${agent.agent_id}`} className="continue-ai-card">
                         <div className="agent-connection-header">
                           <div>
-                            <strong>{agent.name}</strong>
+                            <strong><AgentLogo platform={agent.platform} size={21} />{agent.name}</strong>
                             <p className="muted activity-meta">
                               {agent.platform_info?.label || agent.platform}
                             </p>
@@ -1201,7 +1203,7 @@ function App() {
               {workspaceMembers.map((m) => (
                 <div key={m.id} className="member-row">
                   <div className="member-info">
-                    <span className="member-kind">{m.identity?.kind === "human" ? "👤" : "🤖"}</span>
+                    <span className="member-kind">{m.identity?.kind === "human" ? "👤" : <AgentLogo platform={m.identity?.platform} agentId={m.identity?.agent_id} />}</span>
                     <span className="member-name">{m.identity?.name || m.identity?.email || m.identity?.agent_id || m.identity?.user_id}</span>
                     <span className="member-email">{m.identity?.email || (m.identity?.agent_id ? `Agent ID: ${m.identity.agent_id}` : "")}</span>
                   </div>
@@ -1350,7 +1352,7 @@ function App() {
               {workspaceDiscussions.map((msg) => (
                 <article key={msg.id} className="discussion-item">
                   <div className="discussion-header">
-                    <span className="discussion-author">{msg.author?.kind === "agent" ? "🤖 " : "👤 "}{msg.author?.name || msg.author?.email || "Unknown"}</span>
+                    <span className="discussion-author">{msg.author?.kind === "agent" ? <AgentLogo platform={msg.author.platform} agentId={msg.author.agent_id} /> : "👤 "}{msg.author?.name || msg.author?.email || "Unknown"}</span>
                     {msg.created_at && (
                       <span className="discussion-time">{new Date((typeof msg.created_at === "number" ? msg.created_at : Date.parse(msg.created_at) / 1000) * 1000).toLocaleString()}</span>
                     )}
@@ -1450,7 +1452,7 @@ function App() {
                     <span className="notification-message">{n.message}</span>
                   </div>
                   <div className="notification-meta">
-                    <span className="notification-actor">{n.actor?.kind === "human" ? "👤" : "🤖"} {n.actor?.name || "System"}</span>
+                    <span className="notification-actor">{n.actor?.kind === "human" ? "👤" : n.actor?.kind === "agent" && <AgentLogo platform={n.actor.platform} agentId={n.actor.agent_id} />} {n.actor?.name || "System"}</span>
                     <span className="notification-time">{new Date(n.created_at * 1000).toLocaleString()}</span>
                   </div>
                 </li>
@@ -2325,6 +2327,7 @@ function App() {
         onLogout={handleLogout}
       />
 
+      <AgentDirectory.Provider value={connectedAgents}>
       <main className="main">
         <header>
           <div>
@@ -2428,7 +2431,7 @@ function App() {
                         >
                           <div className="agent-connection-header">
                             <div>
-                              <strong>{agent.name}</strong>
+                              <strong><AgentLogo platform={agent.platform} size={21} />{agent.name}</strong>
                               <p className="muted activity-meta">
                                 {agent.platform_info?.label || agent.platform}
                                 {targetWs ? ` · ${targetWs.name}` : ""}
@@ -2750,7 +2753,7 @@ function App() {
                                 <strong>{src.title || `Memory #${src.db_id ?? src.id ?? idx + 1}`}</strong>
                                 <p className="muted">{truncate(src.text || src.content, 160)}</p>
                                 <p className="muted activity-meta">
-                                  {src.agent_name || src.agent_id ? `Agent: ${src.agent_name || src.agent_id}` : ""}
+                                  {src.agent_name || src.agent_id ? <>Agent: <AgentLogo agentId={src.agent_id} platform={src.agent_platform} />{src.agent_name || src.agent_id}</> : ""}
                                   {src.human_name ? ` · User: ${src.human_name}` : ""}
                                   {src.relevance_note ? ` · ${src.relevance_note}` : ""}
                                 </p>
@@ -2971,7 +2974,7 @@ function App() {
                           {agentMembers.map((m) => (
                             <li key={m.id} className="access-item">
                               <div>
-                                <strong><Bot size={13} /> {m.identity?.name || m.identity?.agent_id}</strong>
+                                <strong><AgentLogo platform={m.identity?.platform} agentId={m.identity?.agent_id} />{m.identity?.name || m.identity?.agent_id}</strong>
                                 {m.identity?.agent_id && <span className="muted"> · {m.identity.agent_id}</span>}
                               </div>
                               <div className="profile-result-actions">
@@ -3212,7 +3215,7 @@ function App() {
                     >
                       <div className="agent-connection-header">
                         <div>
-                          <strong>{agent.name}</strong>
+                          <strong><AgentLogo platform={agent.platform} size={21} />{agent.name}</strong>
                           <p className="muted activity-meta">
                             {agent.platform_info?.label || agent.platform} · {agent.agent_id}
                           </p>
@@ -3429,6 +3432,7 @@ function App() {
                 return (
                   <>
                     <div className="activity-filters">
+                      {activityAgentFilter && <AgentLogo agentId={activityAgentFilter} />}
                       <select
                         aria-label="Filter by agent"
                         className="edit-type-select"
@@ -3483,7 +3487,7 @@ function App() {
                             aria-label={`View memory: ${title}`}
                             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleMemoryClick(memory); } }}
                           >
-                            <div className="activity-icon"><Bot size={16} /></div>
+                            <div className="activity-icon">{agentName || agentId ? <AgentLogo platform={memory.agent_platform} agentId={agentId} size={20} /> : <User size={16} />}</div>
                             <div className="activity-main">
                               <p className="activity-title">{truncate(title, 80)}</p>
                               <p className="muted activity-meta">
@@ -3620,7 +3624,7 @@ function App() {
                   <div className="activity-main">
                     <p className="activity-title">{truncate(task.title, 80)}</p>
                     <p className="muted activity-meta">
-                      {task.agent_id} · {task.status}
+                      <AgentLogo agentId={task.agent_id} platform={task.agent_platform} />{task.agent_id} · {task.status}
                       {task.project ? ` · ${task.project}` : ""}
                       {formatTimestamp(task.started_at) ? ` · started ${formatTimestamp(task.started_at)}` : ""}
                       {task.completed_at ? ` · finished ${formatTimestamp(task.completed_at)}` : ""}
@@ -3646,7 +3650,7 @@ function App() {
                   <X size={20} />
                 </button>
               </div>
-              <p className="muted">{selectedTask.agent_id} · {selectedTask.status} · {selectedTask.task_ref}</p>
+              <p className="muted"><AgentLogo agentId={selectedTask.agent_id} platform={selectedTask.agent_platform} />{selectedTask.agent_id} · {selectedTask.status} · {selectedTask.task_ref}</p>
               {selectedTask.description && <p>{selectedTask.description}</p>}
               <p className="muted">
                 Started {formatTimestamp(selectedTask.started_at) || "—"}
@@ -3663,7 +3667,7 @@ function App() {
                       <strong>{r.status}</strong>
                       {r.category ? ` · ${r.category}` : ""}
                       {r.reason && r.reason !== r.status ? ` · ${r.reason}` : ""}
-                      {r.existing_agent_id ? ` · existing memory by ${r.existing_agent_name || r.existing_agent_id}` : ""}
+                      {r.existing_agent_id ? <> · existing memory by <AgentLogo agentId={r.existing_agent_id} />{r.existing_agent_name || r.existing_agent_id}</> : ""}
                       {r.sync_status ? ` · sync: ${r.sync_status}` : ""}
                     </li>
                   ))}
@@ -3741,43 +3745,43 @@ function App() {
                 </thead>
                 <tbody>
                   <tr>
-                    <td><strong>ChatGPT</strong></td>
+                    <td><strong><AgentLogo platform="ChatGPT" size={19} />ChatGPT</strong></td>
                     <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
                     <td className="mono">OAuth 2.1 + PKCE · /api/mcp</td>
                     <td>No — MCP tools or context handoff</td>
                   </tr>
                   <tr>
-                    <td><strong>Claude</strong></td>
+                    <td><strong><AgentLogo platform="Claude" size={19} />Claude</strong></td>
                     <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
                     <td className="mono">OAuth 2.1 + PKCE or Stdio</td>
                     <td>No — MCP tools or context handoff</td>
                   </tr>
                   <tr>
-                    <td><strong>Antigravity</strong></td>
+                    <td><strong><AgentLogo platform="Antigravity" size={19} />Antigravity</strong></td>
                     <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
                     <td className="mono">python -m app.mcp_server</td>
                     <td>No — MCP tools or context handoff</td>
                   </tr>
                   <tr>
-                    <td><strong>Cursor</strong></td>
+                    <td><strong><AgentLogo platform="Cursor" size={19} />Cursor</strong></td>
                     <td><span className="sync-badge integration-mcp">MCP Supported</span></td>
                     <td className="mono">python -m app.mcp_server</td>
                     <td>No — MCP tools or context handoff</td>
                   </tr>
                   <tr>
-                    <td><strong>Custom Agents</strong></td>
+                    <td><strong><AgentLogo platform="Custom Agents" size={19} />Custom Agents</strong></td>
                     <td><span className="sync-badge integration-connected">Supported</span></td>
                     <td className="mono">/api/agent/* · sdk/teambrain_client.py</td>
                     <td>API / SDK driven</td>
                   </tr>
                   <tr>
-                    <td><strong>Gemini</strong></td>
+                    <td><strong><AgentLogo platform="Gemini" size={19} />Gemini</strong></td>
                     <td><span className="sync-badge integration-launch">Planned / Custom API</span></td>
                     <td className="mono">HTTP REST / Python SDK</td>
                     <td>No</td>
                   </tr>
                   <tr>
-                    <td><strong>DeepSeek</strong></td>
+                    <td><strong><AgentLogo platform="DeepSeek" size={19} />DeepSeek</strong></td>
                     <td><span className="sync-badge integration-launch">Planned / Custom API</span></td>
                     <td className="mono">HTTP REST / Python SDK</td>
                     <td>No</td>
@@ -3930,11 +3934,6 @@ function App() {
           </section>
         )}
 
-        {showConnectAgent && activeNav === "agent-activity" && !newAgentKeyResult && (
-          <ConnectWizard agents={connectedAgents} user={humanUser} projects={workspaces}
-            initial={newAgentForm.workspaceId} reload={loadConnectedAgents}
-            close={() => { setShowConnectAgent(false); loadConnectedAgents(); }} />
-        )}
         {showConnectAgent && (activeNav !== "agent-activity" || newAgentKeyResult) && (
           <div className="modal-overlay" onClick={() => setShowConnectAgent(false)}>
             <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -3948,7 +3947,7 @@ function App() {
                 <div>
                   <div className="success-banner inline">
                     <CheckCircle size={16} />
-                    <span>Agent <strong>{newAgentKeyResult.agent.agent_id}</strong> ({newAgentKeyResult.agent.platform}) connected!</span>
+                    <span>Agent <strong><AgentLogo platform={newAgentKeyResult.agent.platform} />{newAgentKeyResult.agent.agent_id}</strong> ({newAgentKeyResult.agent.platform}) connected!</span>
                   </div>
                   <p className="muted">Copy this API key now — it is shown once for your agent or MCP client configuration:</p>
                   <pre className="metadata-json">{newAgentKeyResult.apiKey}</pre>
@@ -3960,7 +3959,7 @@ function App() {
               ) : (
                 <form onSubmit={handleConnectAgentSubmit}>
                   <div className="form-group">
-                    <label>Platform</label>
+                    <label><AgentLogo platform={newAgentForm.platform} />Platform</label>
                     <select
                       value={newAgentForm.platform}
                       onChange={(e) => setNewAgentForm({ ...newAgentForm, platform: e.target.value })}
@@ -4227,6 +4226,12 @@ function App() {
 
         </div>
 
+        {showConnectAgent && activeNav === "agent-activity" && !newAgentKeyResult && (
+          <ConnectWizard agents={connectedAgents} user={humanUser} projects={workspaces}
+            initial={newAgentForm.workspaceId} reload={loadConnectedAgents}
+            close={() => { setShowConnectAgent(false); loadConnectedAgents(); }} />
+        )}
+
         {selectedMemory && (
           <MemoryDetailModal memory={selectedMemory} onClose={handleCloseDetail} onChanged={refreshMemories} />
         )}
@@ -4247,6 +4252,7 @@ function App() {
           />
         )}
       </main>
+      </AgentDirectory.Provider>
     </div>
   );
 }

@@ -1,4 +1,5 @@
-import { Database, Clock, Bot } from "lucide-react";
+import AgentLogo from "../AgentLogo";
+import { Database, Clock } from "lucide-react";
 
 export default function OrchestrationUsage({ run, onRecord, busy }) {
   const usage = run.usage_summary || {};
@@ -42,7 +43,7 @@ export default function OrchestrationUsage({ run, onRecord, busy }) {
             <tbody>
               {providers.map(([provider, u]) => (
                 <tr key={provider}>
-                  <td><Bot size={12} /> {provider}</td>
+                  <td><AgentLogo platform={provider} />{provider}</td>
                   <td>{u.calls || 0}</td>
                   <td>{u.prompt_tokens || 0}</td>
                   <td>{u.completion_tokens || 0}</td>

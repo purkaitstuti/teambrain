@@ -1,3 +1,4 @@
+import AgentLogo from "../AgentLogo";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Send, RefreshCw, Loader2, X, AlertCircle, ChevronDown } from "lucide-react";
 import CollaborationMessage from "./CollaborationMessage";
@@ -144,6 +145,7 @@ export default function CollaborationChat({
 
       <form className="chat-send-form" onSubmit={handleSend}>
         <div className="send-controls">
+          {recipient && <AgentLogo agentId={recipient} platform={agentMembers.find(m => m.identity.agent_id === recipient)?.identity.platform} />}
           <select
             value={recipient}
             onChange={(e) => onSetRecipient(e.target.value)}

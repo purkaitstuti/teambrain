@@ -1,3 +1,4 @@
+import AgentLogo from "../AgentLogo";
 import { formatTimestamp } from "./formatTimestamp";
 
 const statusStyles = {
@@ -43,13 +44,13 @@ export default function CollaborationHandoffCard({
           <div className="agent-pair">
             <div className="agent-side from-side">
               <span className="agent-label">From</span>
-              <span className="agent-name">{fromAgent}</span>
+              <span className="agent-name"><AgentLogo agentId={handoff.from_agent_id} platform={fromPlatform} />{fromAgent}</span>
               {fromPlatform && <span className="agent-platform">({fromPlatform})</span>}
             </div>
             <span className="arrow">&#8594;</span>
             <div className="agent-side to-side">
               <span className="agent-label">To</span>
-              <span className="agent-name">{toAgent}</span>
+              <span className="agent-name"><AgentLogo agentId={handoff.to_agent_id} platform={toPlatform} />{toAgent}</span>
               {toPlatform && <span className="agent-platform">({toPlatform})</span>}
             </div>
           </div>

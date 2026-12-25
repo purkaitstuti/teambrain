@@ -1,3 +1,4 @@
+import AgentLogo from "../AgentLogo";
 export default function OrchestrationResults({ run, assignments }) {
   const completedAssignments = (assignments || []).filter((a) => a.status === "completed");
   const resultText = run.result_summary || "";
@@ -29,7 +30,7 @@ export default function OrchestrationResults({ run, assignments }) {
           <div className="task-list">
             {completedAssignments.map((a) => (
               <div key={a.id} className="completed-task">
-                <div className="task-agent">{a.agent_name || a.agent_id}</div>
+                <div className="task-agent"><AgentLogo platform={a.provider_name} agentId={a.agent_id} />{a.agent_name || a.agent_id}</div>
                 <div className="task-provider">{a.provider_name}</div>
                 <div className="task-result">{a.result_text || "(no text)"}</div>
                 {a.usage && typeof a.usage === "object" && (

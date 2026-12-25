@@ -1,12 +1,13 @@
+import AgentLogo from "../AgentLogo";
 import { useState } from "react";
-import { Bot, Clock, ArrowRightLeft, CheckCircle2 } from "lucide-react";
+import { Clock, CheckCircle2 } from "lucide-react";
 
 export default function OrchestrationStart({ workspace, onStart, onCancel, busy, form, onSetForm }) {
   const [provider, setProvider] = useState("openai");
 
   const providers = [
-    { id: "openai", label: "ChatGPT (OpenAI)", icon: <Bot size={14} /> },
-    { id: "anthropic", label: "Claude (Anthropic)", icon: <ArrowRightLeft size={14} /> },
+    { id: "openai", label: "ChatGPT (OpenAI)", icon: <AgentLogo platform="chatgpt" /> },
+    { id: "anthropic", label: "Claude (Anthropic)", icon: <AgentLogo platform="claude" /> },
   ];
 
   const handleChange = (k, v) => {

@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import { useState } from "react";
 
 const HERO_NODES = [
@@ -151,8 +152,8 @@ export function LandingHeroNetwork() {
               strokeOpacity={hovered === m.id ? "1" : "0.58"}
               strokeWidth={hovered === m.id ? "1.8" : "1.25"}
             />
-            <circle cx={-m.w / 2 + 12} cy="-6" r="3" fill={m.color} />
-            <text x="2" y="-3" textAnchor="middle" fill="#F5F6FA" fontSize="11.5" fontWeight="600">{m.name}</text>
+            <AgentLogo platform={m.name} size={14} x={-m.w / 2 + 5} y={-14} />
+            <text x="8" y="-3" textAnchor="middle" fill="#F5F6FA" fontSize="11.5" fontWeight="600">{m.name}</text>
             <text x="0" y="13" textAnchor="middle" fill="#929DB3" fontSize="9">{m.tag}</text>
           </g>
         ))}
@@ -180,7 +181,8 @@ export function LandingHeroNetwork() {
               strokeOpacity={hovered === m.id ? "0.95" : "0.45"}
               strokeWidth={hovered === m.id ? "1.6" : "1.1"}
             />
-            <text y="-2" textAnchor="middle" fill="#F5F6FA" fontSize="11" fontWeight="600">{m.name}</text>
+            <AgentLogo platform={m.name} size={14} x={-52} y={-13} />
+            <text x="8" y="-2" textAnchor="middle" fill="#F5F6FA" fontSize="11" fontWeight="600">{m.name}</text>
             <text y="12" textAnchor="middle" fill="#929DB3" fontSize="8.8">{m.sub}</text>
           </g>
         ))}
@@ -201,7 +203,7 @@ export function LandingHeroNetwork() {
       <div className="hero-network-inspector">
         {hoveredInfo ? (
           <>
-            <strong style={{ color: hoveredInfo.color || "#F5F6FA" }}>{hoveredInfo.label}</strong>
+            <strong style={{ color: hoveredInfo.color || "#F5F6FA" }}>{hoveredInfo.group === "model" && <AgentLogo platform={hoveredInfo.label} />}{hoveredInfo.label}</strong>
             <span>— {hoveredInfo.detail}</span>
           </>
         ) : (
@@ -210,9 +212,9 @@ export function LandingHeroNetwork() {
       </div>
 
       <div className="hero-network-legend">
-        <span><i style={{ background: "#35D49A" }} /> ChatGPT</span>
-        <span><i style={{ background: "#F5B642" }} /> Claude</span>
-        <span><i style={{ background: "#8B75FF" }} /> Antigravity</span>
+        <span><AgentLogo platform="ChatGPT" size={15} />ChatGPT</span>
+        <span><AgentLogo platform="Claude" size={15} />Claude</span>
+        <span><AgentLogo platform="Antigravity" size={15} />Antigravity</span>
         <span><i style={{ background: "#42D9F5" }} /> Retrieval Flow</span>
       </div>
     </div>
@@ -245,7 +247,7 @@ export function MultiUserProjectDiagram() {
               <span className="lane-pulse" />
             </div>
             <div className="lane-node lane-ai" style={{ borderColor: `${lane.color}55` }}>
-              <strong>{lane.ai}</strong>
+              <strong><AgentLogo platform={lane.ai} />{lane.ai}</strong>
               <span className="muted-xs">{lane.status}</span>
             </div>
             <div className="lane-connector" style={{ "--lane-color": lane.color }} aria-hidden="true">

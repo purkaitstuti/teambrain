@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
@@ -289,7 +290,7 @@ export default function LandingPage({ onLoggedIn }) {
               {ECOSYSTEM.map((item) => (
                 <article key={item.name} className="lp-eco-card">
                   <div className="lp-eco-top">
-                    <h3>{item.name}</h3>
+                    <h3><AgentLogo platform={item.name} size={21} />{item.name}</h3>
                     <span className={`lp-eco-badge lp-eco-${item.statusTone}`}>{item.status}</span>
                   </div>
                   <span className="mono lp-eco-mode">{item.mode}</span>

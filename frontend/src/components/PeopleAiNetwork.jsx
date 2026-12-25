@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import { Bot, Database, Users } from "lucide-react";
 
 function badgeClass(level) {
@@ -105,7 +106,7 @@ export default function PeopleAiNetwork({
                       <span className="tb-branch-line" aria-hidden="true" />
                       <div className="tb-branch-agent-body">
                         <div className="tb-branch-agent-top">
-                          <strong>{agent.name}</strong>
+                          <strong><AgentLogo platform={agent.platform} size={19} />{agent.name}</strong>
                           <span className={`sync-badge ${badgeClass(level)}`}>
                             {agent.integration_label || "Launch only"}
                           </span>

@@ -1,5 +1,6 @@
+import AgentLogo from "../AgentLogo";
 import { useState } from "react";
-import { Loader2, AlertCircle, RefreshCw, Save, Bot, UserCheck, Clock, Lock, Activity, X } from "lucide-react";
+import { Loader2, AlertCircle, RefreshCw, Save, UserCheck, Clock, Lock, Activity, X } from "lucide-react";
 import { formatTimestamp } from "./formatTimestamp";
 
 export default function DecisionPanel({
@@ -95,7 +96,7 @@ export default function DecisionPanel({
                 </div>
                 {proposingAgentId && (
                   <div className="meta-item agent-badge">
-                    <Bot size={11} />
+                    <AgentLogo agentId={proposingAgentId} />
                     <span className="meta-label">Proposing Agent</span>
                     <span className="meta-value">{proposingAgentId}</span>
                   </div>
