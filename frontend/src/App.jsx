@@ -27,7 +27,6 @@ import {
   rotateMyAgentKey,
   revokeMyAgentKey,
   attachMyAgentWorkspace,
-  detachMyAgentWorkspace,
   removeMyAgent,
   getMemoryRelationships,
   listConsolidations,
@@ -3177,23 +3176,37 @@ function App() {
                           className="agent-connection-card"
                           style={{ "--agent-accent": getPlatformAccent(agent.platform) }}
                         >
-                          <div className="agent-connection-header">
-                            <div>
+                          <div className="agent-connection-header agent-connection-header--nowrap">
+                            <div className="agent-header-main">
                               <strong><AgentLogo platform={agent.platform} size={21} />{agent.name}</strong>
                               <p className="muted activity-meta">
                                 {agent.platform_info?.label || agent.platform} · {agent.agent_id}
                               </p>
                             </div>
-                            <div className="agent-badge-stack">
-                              <span className={`sync-badge ${integrationBadgeClass(level)}`}>
-                                {levelLabel}
+                            {isOwner && (
+                              <button
+                                type="button"
+                                className="agent-card-remove-btn"
+                                title="Remove agent"
+                                aria-label={`Remove ${agent.name}`}
+                                onClick={() => {
+                                  setRemoveAgentError("");
+                                  setAgentToRemove(agent);
+                                }}
+                              >
+                                <Trash2 size={13} /> Remove
+                              </button>
+                            )}
+                          </div>
+                          <div className="agent-badge-stack">
+                            <span className={`sync-badge ${integrationBadgeClass(level)}`}>
+                              {levelLabel}
+                            </span>
+                            {agent.sync_error_count > 0 && (
+                              <span className="muted activity-meta" style={{ color: "#fca5a5" }}>
+                                {agent.sync_error_count} sync failed
                               </span>
-                              {agent.sync_error_count > 0 && (
-                                <span className="muted activity-meta" style={{ color: "#fca5a5" }}>
-                                  {agent.sync_error_count} sync failed
-                                </span>
-                              )}
-                            </div>
+                            )}
                           </div>
                           {(agent.owner_name || agent.owner_email) && (
                             <p className="muted activity-meta">
@@ -3269,39 +3282,6 @@ function App() {
                                     Revoke
                                   </button>
                                 )}
-                                {(() => {
-                                  const attachedIds = agent.workspace_ids || [];
-                                  const detachWsId = targetWs?.id && attachedIds.includes(targetWs.id)
-                                    ? targetWs.id
-                                    : attachedIds[0];
-                                  return detachWsId ? (
-                                    <button
-                                      type="button"
-                                      className="secondary"
-                                      onClick={async () => {
-                                        try {
-                                          await detachMyAgentWorkspace(agent.agent_id, detachWsId);
-                                          await loadConnectedAgents();
-                                        } catch (err) {
-                                          alert(err.message);
-                                        }
-                                      }}
-                                    >
-                                      Remove from Project
-                                    </button>
-                                  ) : null;
-                                })()}
-                                <button
-                                  type="button"
-                                  className="secondary"
-                                  style={{ color: "#ef4444", borderColor: "rgba(239, 68, 68, 0.4)" }}
-                                  onClick={() => {
-                                    setRemoveAgentError("");
-                                    setAgentToRemove(agent);
-                                  }}
-                                >
-                                  <Trash2 size={13} /> Remove Agent
-                                </button>
                               </div>
                               {unattachedWorkspaces.length > 0 && (
                                 <div className="agent-attach-row">
