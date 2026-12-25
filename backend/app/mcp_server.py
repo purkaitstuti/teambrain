@@ -58,7 +58,10 @@ from app.services.collaboration_service import (
 )
 from app.services.memory_service import GeniffySyncError, MemoryNotFoundError
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
+from fastapi.responses import Response
+
+MCP_PROTOCOL_VERSION = "2025-11-25"
+MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", MCP_PROTOCOL_VERSION)
 SERVER_INFO = {"name": "teambrain-mcp", "version": "1.0.0"}
 
 router = APIRouter(prefix="/api/mcp", tags=["MCP Server"])
@@ -695,6 +698,10 @@ def execute_tool(
 ) -> dict[str, Any]:
     """Execute one MCP tool against TeamBrain services under caller permissions."""
     args = dict(arguments or {})
+    if args.get("project_id") is not None:
+        if args.get("workspace_id") not in (None, args["project_id"]):
+            raise ValueError("Conflicting project IDs")
+        args["workspace_id"] = args["project_id"]
     human_user_id = principal.human_user_id if principal.is_human else None
 
     if name in ("teambrain_save_knowledge", "teambrain_save_memory"):
@@ -1226,11 +1233,12 @@ def handle_jsonrpc(
     params = req.params or {}
 
     if method == "initialize":
+        version = params.get("protocolVersion", "2024-11-05")
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": version if version in MCP_VERSIONS else MCP_PROTOCOL_VERSION,
                 "serverInfo": SERVER_INFO,
                 "capabilities": {"tools": {"listChanged": False}},
             },
@@ -1324,9 +1332,12 @@ def _mcp_principal(request: Request, db: Session = Depends(get_db)) -> Principal
 @router.get("")
 @router.get("/", include_in_schema=False)
 def mcp_info(
+    request: Request,
     principal: Principal = Depends(_mcp_principal),
 ):
     """Discover MCP server metadata and available tools."""
+    if "text/event-stream" in request.headers.get("accept", ""):
+        return Response(status_code=405, headers={"Allow": "POST"})
     return {
         "protocolVersion": MCP_PROTOCOL_VERSION,
         "serverInfo": SERVER_INFO,
@@ -1339,12 +1350,29 @@ def mcp_info(
 @router.post("")
 @router.post("/", include_in_schema=False)
 def mcp_endpoint(
+    request: Request,
     payload: JsonRpcRequest,
     db: Session = Depends(get_db),
     principal: Principal = Depends(_mcp_principal),
 ):
     """Streamable/HTTP MCP JSON-RPC 2.0 endpoint."""
-    return handle_jsonrpc(db, principal, payload)
+    version = request.headers.get("mcp-protocol-version")
+    if version and version not in MCP_VERSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported MCP version")
+    if payload.id is None:
+        return Response(status_code=202)
+    response = handle_jsonrpc(db, principal, payload)
+    if principal.is_agent and "result" in response and not response["result"].get("isError"):
+        from app.services.agent_service import record_mcp_step
+
+        params = payload.params or {}
+        args = params.get("arguments") or {}
+        if payload.method in ("initialize", "tools/list"):
+            record_mcp_step(db, principal, payload.method)
+        elif params.get("name") in ("teambrain_get_project_overview", "teambrain_get_project_context",
+                                    "teambrain_get_context", "teambrain_search_memory"):
+            record_mcp_step(db, principal, payload.method, args.get("workspace_id") or args.get("project_id"))
+    return response
 
 
 def _forward_stdio_line(line: str, api_url: str, api_key: str) -> dict[str, Any]:

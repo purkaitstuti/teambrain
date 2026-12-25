@@ -93,6 +93,7 @@ import {
 import GoogleLogin from "./components/GoogleLogin";
 import { signOutSupabase } from "./services/supabaseAuth";
 import ProjectAiLauncherModal from "./components/ProjectAiLauncherModal";
+import ConnectWizard, { connection as mcpConnection } from "./components/McpSetup";
 import LandingPage from "./components/LandingPage";
 import AppSidebar from "./components/AppSidebar";
 import PeopleAiNetwork from "./components/PeopleAiNetwork";
@@ -3196,8 +3197,8 @@ function App() {
                   const unattachedWorkspaces = workspaces.filter(
                     (ws) => !(agent.workspace_ids || []).includes(ws.id)
                   );
-                  const level = agent.integration_level || "launch_only";
-                  const levelLabel = agent.integration_label || "Launch only";
+                  const levelLabel = mcpConnection(agent, projectWorkspace);
+                  const level = levelLabel === "Connected and verified" ? "mcp_connected" : "launch_only";
                   const targetWs =
                     projectWorkspace ||
                     workspaces.find((ws) => (agent.workspace_ids || []).includes(ws.id)) ||
@@ -3929,7 +3930,12 @@ function App() {
           </section>
         )}
 
-        {showConnectAgent && (
+        {showConnectAgent && activeNav === "agent-activity" && !newAgentKeyResult && (
+          <ConnectWizard agents={connectedAgents} user={humanUser} projects={workspaces}
+            initial={newAgentForm.workspaceId} reload={loadConnectedAgents}
+            close={() => { setShowConnectAgent(false); loadConnectedAgents(); }} />
+        )}
+        {showConnectAgent && (activeNav !== "agent-activity" || newAgentKeyResult) && (
           <div className="modal-overlay" onClick={() => setShowConnectAgent(false)}>
             <div className="modal" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
@@ -4231,7 +4237,7 @@ function App() {
             workspaces={workspaces}
             initialWorkspace={launcherState.workspace}
             initialTab={launcherState.tab}
-            onClose={() => setLauncherState(null)}
+            onClose={() => { setLauncherState(null); loadConnectedAgents(); }}
             onLaunched={() => {
               loadConnectedAgents();
               if (selectedWorkspace) {

@@ -293,6 +293,7 @@ class Principal:
     agent: Agent | None = None
     human: HumanUser | None = None
     session: AdminSession | HumanSession | None = None
+    mcp_token_id: int | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -377,7 +378,7 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
             and bound_agent.api_key_hash == mcp_tok.agent_key_hash
             and bound_agent.api_key_revoked_at is None
         ):
-            return Principal(kind="agent", agent=bound_agent)
+            return Principal(kind="agent", agent=bound_agent, mcp_token_id=mcp_tok.id)
 
     raise HTTPException(status_code=401, detail=GENERIC_AUTH_ERROR)
 

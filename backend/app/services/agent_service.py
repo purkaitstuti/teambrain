@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.agent import Agent, utcnow
+from app.models.integration_record import IntegrationRecord
 from app.models.human_user import HumanUser
 from app.models.mcp_oauth import McpOAuthToken
 from app.models.memory import SYNC_FAILED, Memory
@@ -120,6 +121,37 @@ def _epoch(value: datetime | None) -> float | None:
     return value.timestamp()
 
 
+def record_mcp_step(db, principal, method, workspace_id=None):
+    """Keep handshake evidence per credential across stateless HTTP requests."""
+    agent = principal.agent
+    credential = f"{agent.id}:{_epoch(agent.api_key_created_at)}:{principal.mcp_token_id or 0}"
+    query = select(IntegrationRecord).where(
+        IntegrationRecord.source_type == "mcp_handshake", IntegrationRecord.external_id == credential
+    ).with_for_update()
+    row = db.scalar(query)
+    if row is None:
+        if method != "initialize":
+            return
+        row = IntegrationRecord(source_type="mcp_handshake", external_id=credential)
+        db.add(row)
+    data = dict(row.extra_metadata or {})
+    now = utcnow()
+    if method == "initialize":
+        data.update(stage="initialized", token_id=principal.mcp_token_id)
+    elif method == "tools/list" and data.get("stage") == "initialized":
+        data["stage"] = "discovered"
+    elif method == "tools/call" and workspace_id and data.get("stage") == "discovered":
+        data["verified"] = {**data.get("verified", {}), str(workspace_id): now.timestamp()}
+    else:
+        return
+    row.extra_metadata = data
+    agent.last_active_at = now
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # Concurrent initialization of the same credential.
+
+
 def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
     # Credential *status* only - the API key hash is never exposed.
     has_key = bool(agent.api_key_hash) and agent.api_key_revoked_at is None
@@ -134,6 +166,8 @@ def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
     owner_email = None
     workspace_ids: list[int] = []
     mcp_token_count = 0
+    verified = {}
+    stage = None
     sync_error_count = 0
     if db is not None:
         if agent.owner_human_user_id:
@@ -152,17 +186,25 @@ def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
         )
         if has_key and agent.api_key_hash:
             now = utcnow()
-            mcp_token_count = int(
-                db.scalar(
-                    select(func.count(McpOAuthToken.id)).where(
+            token_ids = set(db.scalars(
+                    select(McpOAuthToken.id).where(
                         McpOAuthToken.agent_id == agent.agent_id,
                         McpOAuthToken.agent_key_hash == agent.api_key_hash,
                         McpOAuthToken.revoked_at.is_(None),
                         McpOAuthToken.expires_at > now,
                     )
-                )
-                or 0
-            )
+                ))
+            mcp_token_count = len(token_ids)
+            prefix = f"{agent.id}:{_epoch(agent.api_key_created_at)}:"
+            for data in db.scalars(select(IntegrationRecord.extra_metadata).where(
+                IntegrationRecord.source_type == "mcp_handshake", IntegrationRecord.external_id.startswith(prefix)
+            )):
+                if data.get("token_id") and data["token_id"] not in token_ids:
+                    continue
+                stage = data.get("stage")
+                for wid, stamp in data.get("verified", {}).items():
+                    if int(wid) in workspace_ids:
+                        verified[wid] = max(stamp, verified.get(wid, 0))
         sync_error_count = int(
             db.scalar(
                 select(func.count(Memory.id)).where(
@@ -199,6 +241,8 @@ def agent_to_dict(agent: Agent, db: Session | None = None) -> dict[str, Any]:
         "description": agent.description or "",
         "active": bool(agent.active),
         "connection_status": connection_status,
+        "mcp_verified_projects": verified if agent.active else {},
+        "mcp_stage": stage,
         "integration_level": integration_level,
         "integration_label": integration_label,
         "has_mcp_connection": has_mcp_connection,

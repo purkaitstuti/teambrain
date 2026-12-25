@@ -11,6 +11,7 @@ import base64
 from datetime import timedelta
 import hashlib
 import html
+import os
 import secrets
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 
@@ -33,6 +34,8 @@ ACCESS_TOKEN_TTL = timedelta(hours=12)
 
 def external_origin(request: Request) -> str:
     """Resolve external scheme+host, honoring tunnel/proxy headers."""
+    if os.getenv("VERCEL") or request.url.hostname == "teambrain-phi.vercel.app":
+        return "https://teambrain-phi.vercel.app"
     host = (
         request.headers.get("x-forwarded-host")
         or request.headers.get("host")
@@ -89,7 +92,7 @@ def oauth_authorization_server(request: Request):
         "registration_endpoint": f"{origin}/api/mcp/oauth/register",
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code"],
-        "code_challenge_methods_supported": ["S256", "plain"],
+        "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
         "scopes_supported": ["mcp:tools"],
     }
@@ -227,6 +230,8 @@ async def oauth_authorize_submit(
     if not redirect_uri or not _valid_redirect_uri(redirect_uri):
         raise HTTPException(status_code=400, detail="Invalid redirect_uri.")
 
+    if not code_challenge or code_challenge_method != "S256":
+        raise HTTPException(status_code=400, detail="S256 PKCE is required.")
     key_hash = hash_token(api_key.strip())
     agent = agent_repository.get_by_api_key_hash(db, key_hash)
     if (
@@ -304,7 +309,7 @@ async def oauth_token_exchange(
         return JSONResponse(status_code=400, content={"error": "invalid_grant"})
 
     redirect_uri = (params.get("redirect_uri") or "").strip()
-    if redirect_uri and redirect_uri != record.redirect_uri:
+    if redirect_uri != record.redirect_uri or params.get("client_id") != record.client_id:
         return JSONResponse(status_code=400, content={"error": "invalid_grant"})
 
     if record.code_challenge:

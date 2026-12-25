@@ -116,6 +116,44 @@ def _setup_project_and_agents(db_setup, fake_geniffy):
     }
 
 
+def test_mcp_verification_requires_discovery_and_authorized_read(db_setup, fake_geniffy):
+    env = _setup_project_and_agents(db_setup, fake_geniffy)
+    owner = env["owner_client"]
+    agent = TestClient(app, headers={"Authorization": "Bearer " + env["claude_key"]})
+
+    def evidence():
+        agents = owner.get("/api/agents/connected").json()["agents"]
+        return next(a for a in agents if a["agent_id"] == "tb-claude")["mcp_verified_projects"]
+
+    def rpc(method, **params):
+        return agent.post("/api/mcp", json={"jsonrpc": "2.0", "method": method, "id": 1, "params": params})
+
+    read = dict(name="teambrain_get_project_overview", arguments={"workspace_id": env["ws_id"]})
+    assert not evidence()
+    assert rpc("initialize", protocolVersion="2025-06-18").json()["result"]["protocolVersion"] == "2025-06-18"
+    note = agent.post("/api/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert note.status_code == 202 and not note.content
+    assert "result" in rpc("tools/call", **read).json() and not evidence()
+    assert rpc("tools/list").json()["result"]["tools"] and not evidence()
+    assert "error" in rpc("tools/call", name=read["name"], arguments={"workspace_id": 999999}).json()
+    assert not evidence()
+    assert "result" in rpc("tools/call", **read).json()
+    assert list(evidence()) == [str(env["ws_id"])]
+    assert owner.post("/api/agents/my/tb-claude/rotate-api-key").status_code == 200
+    assert rpc("tools/list").status_code == 401 and not evidence()
+
+
+def test_mcp_public_metadata_and_transport_headers(db_setup, fake_geniffy, monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    env = _setup_project_and_agents(db_setup, fake_geniffy)
+    agent = TestClient(app, headers={"Authorization": "Bearer " + env["gpt_key"]})
+    metadata = agent.get("/.well-known/oauth-authorization-server", headers={"x-forwarded-host": "untrusted.example"})
+    assert metadata.json()["issuer"] == "https://teambrain-phi.vercel.app"
+    assert agent.get("/api/mcp", headers={"Accept": "text/event-stream"}).status_code == 405
+    assert agent.post("/api/mcp", json={"method": "ping", "id": 1},
+                      headers={"MCP-Protocol-Version": "invalid"}).status_code == 400
+
+
 def test_01_connect_agents_integration_levels_and_launch(db_setup, fake_geniffy):
     env = _setup_project_and_agents(db_setup, fake_geniffy)
     owner = env["owner_client"]
