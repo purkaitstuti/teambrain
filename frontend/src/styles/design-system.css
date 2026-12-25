@@ -2063,21 +2063,6 @@ h1, h2 {
   border: none;
   box-shadow: none;
   overflow: visible;
-  isolation: isolate;
-}
-
-.tb-scene-stage::before {
-  content: "";
-  position: absolute;
-  inset: -6%;
-  background: radial-gradient(
-    ellipse 68% 64% at 50% 52%,
-    rgba(217, 91, 150, 0.2) 0%,
-    rgba(123, 40, 87, 0.14) 52%,
-    transparent 82%
-  );
-  pointer-events: none;
-  z-index: 0;
 }
 
 .tb-scene-img {
@@ -2087,20 +2072,6 @@ h1, h2 {
   height: 100%;
   object-fit: cover;
   display: block;
-  mix-blend-mode: lighten;
-  filter: contrast(1.06) saturate(1.1);
-  -webkit-mask-image: radial-gradient(
-    ellipse 70% 68% at 50% 51%,
-    #000 44%,
-    rgba(0, 0, 0, 0.72) 66%,
-    transparent 94%
-  );
-  mask-image: radial-gradient(
-    ellipse 70% 68% at 50% 51%,
-    #000 44%,
-    rgba(0, 0, 0, 0.72) 66%,
-    transparent 94%
-  );
 }
 
 .tb-scene-particles {

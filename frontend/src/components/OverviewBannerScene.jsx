@@ -1,5 +1,5 @@
 import AgentLogo from "./AgentLogo";
-import sceneImg from "../assets/overview-collab-scene.jpg";
+import sceneImg from "../assets/overview-collab-scene.png";
 
 export default function OverviewBannerScene({
   agentCount = 0,
