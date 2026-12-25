@@ -3631,3 +3631,48 @@ button.danger {
   border: 1px solid #F3ADC9;
   border-radius: 12px;
 }
+.agent-logo {
+  display: inline-block;
+  vertical-align: middle;
+  object-fit: contain;
+  flex: none;
+  margin-inline-end: .32em;
+}
+.agent-connection-header > div:first-child,
+.continue-ai-card strong, .tb-branch-agent-top strong, .agent-name,
+.tb-mcp h3, .tb-mcp p { min-width: 0; overflow-wrap: anywhere; }
+.agent-connection-header, .tb-branch-agent-top { flex-wrap: wrap; }
+strong:has(> .agent-logo:first-child) {
+  display: inline-flex;
+  align-items: flex-start;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.tb-platforms .agent-logo, .activity-icon .agent-logo { margin: 0; }
+.tb-wizard.modal { color-scheme: light; }
+.tb-holo-tag:is(.tb-tag-gpt, .tb-tag-claude) { top: 13%; }
+.agent-select { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.agent-select select { flex: 1; min-width: 0; }
+
+/* Keep official monochrome agent logos (Cursor #edecec, ChatGPT light/dark adaptive) legible on both #FFFFFF and #270D20/#7B2857 surfaces */
+img.agent-logo[src*="cursor"] {
+  filter: brightness(0.16);
+}
+:is(.agent-connection-card, .memory-card, .project-card, .overview-stat-card, .handoff-card, .memory-item-card, .decision-card, .continue-ai-card, .tb-branch-agent-card, .tb-platforms button, .tb-terminal, .activity-icon, .nav-item.active) img.agent-logo[src*="cursor"] {
+  filter: none;
+}
+@media (prefers-color-scheme: light) {
+  :is(.agent-connection-card, .memory-card, .project-card, .overview-stat-card, .handoff-card, .memory-item-card, .decision-card, .continue-ai-card, .tb-branch-agent-card, .tb-platforms button, .tb-terminal, .activity-icon, .nav-item.active) img.agent-logo[src*="chatgpt"],
+  svg image.agent-logo[href*="chatgpt"] {
+    filter: brightness(0) invert(1);
+  }
+}
+@media (prefers-color-scheme: dark) {
+  img.agent-logo[src*="chatgpt"] {
+    filter: brightness(0);
+  }
+  :is(.agent-connection-card, .memory-card, .project-card, .overview-stat-card, .handoff-card, .memory-item-card, .decision-card, .continue-ai-card, .tb-branch-agent-card, .tb-platforms button, .tb-terminal, .activity-icon, .nav-item.active) img.agent-logo[src*="chatgpt"] {
+    filter: none;
+  }
+}

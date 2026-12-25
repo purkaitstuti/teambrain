@@ -1,4 +1,6 @@
+import AgentLogo from "./AgentLogo";
 import { useEffect, useMemo, useState } from "react";
+import { McpSetup, connection, useStatus } from "./McpSetup";
 import {
   AlertCircle,
   CheckCircle,
@@ -58,15 +60,9 @@ export default function ProjectAiLauncherModal({
   const platformInfo = agent?.platform_info || {};
   const platformLabel = platformInfo.label || agent?.platform || "AI Platform";
   const launchUrl = launchResult?.launch?.launch_url || platformInfo.launch_url || null;
-  const integrationLevel = agent?.integration_level || "launch_only";
-  const integrationLabel = agent?.integration_label || "Launch only";
-  const apiOrigin = (
-    import.meta.env.VITE_API_BASE_URL ||
-    (typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:8000`
-      : "http://127.0.0.1:8000")
-  ).replace(/\/+$/, "");
-
+  const [current, statusError] = useStatus(agent, activeTab === "mcp");
+  const integrationLabel = current && connection(current, selectedWorkspace);
+  const integrationLevel = integrationLabel === "Connected and verified" ? "mcp_connected" : "launch_only";
   const copyText = async (text, key) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -112,23 +108,6 @@ export default function ProjectAiLauncherModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedWsId, agent?.agent_id]);
 
-  const mcpStdioConfig = JSON.stringify(
-    {
-      mcpServers: {
-        teambrain: {
-          command: "python",
-          args: ["-m", "app.mcp_server"],
-          env: {
-            TEAMBRAIN_API_URL: apiOrigin,
-            TEAMBRAIN_API_KEY: "<PASTE_YOUR_AGENT_API_KEY>",
-          },
-        },
-      },
-    },
-    null,
-    2
-  );
-
   const handleOpenExternal = async () => {
     if (selectedWsId && !launchResult) {
       await loadContext(selectedWsId, focus, true);
@@ -147,7 +126,7 @@ export default function ProjectAiLauncherModal({
           <div>
             <h2>Open Project in {platformLabel}</h2>
             <p className="muted activity-meta" style={{ marginTop: "4px" }}>
-              {agent.name} ({agent.agent_id})
+              <AgentLogo platform={agent.platform} size={18} />{agent.name} ({agent.agent_id})
             </p>
           </div>
           <button className="modal-close" onClick={onClose} aria-label="Close launcher modal">
@@ -235,7 +214,7 @@ export default function ProjectAiLauncherModal({
             className={`subnav ${activeTab === "launch" ? "active" : ""}`}
             onClick={() => setActiveTab("launch")}
           >
-            Open {platformLabel}
+            Open <AgentLogo platform={agent.platform} />{platformLabel}
           </button>
           <button
             type="button"
@@ -363,7 +342,7 @@ export default function ProjectAiLauncherModal({
               )}
               {launchUrl ? (
                 <button type="button" className="primary" onClick={handleOpenExternal}>
-                  <ExternalLink size={14} /> 2. Open {platformLabel}
+                  <ExternalLink size={14} /> 2. Open <AgentLogo platform={agent.platform} />{platformLabel}
                 </button>
               ) : (
                 <button
@@ -391,59 +370,7 @@ export default function ProjectAiLauncherModal({
           </div>
         )}
 
-        {activeTab === "mcp" && (
-          <div className="ai-launcher-panel">
-            <p className="muted" style={{ marginBottom: "8px" }}>
-              Connect {platformLabel} directly to TeamBrain&apos;s MCP server so it can call{" "}
-              <code>teambrain_save_memory</code>, <code>teambrain_search_memory</code>,{" "}
-              <code>teambrain_retrieve_context</code>, <code>teambrain_update_memory</code>,{" "}
-              <code>teambrain_record_progress</code>, <code>teambrain_record_failed_fix</code>, and{" "}
-              <code>teambrain_get_project_overview</code>.
-            </p>
-
-            <div className="form-group">
-              <label>HTTP MCP Endpoint (ChatGPT &amp; Claude OAuth 2.1 + PKCE)</label>
-              <div className="ai-launcher-focus-row">
-                <input type="text" readOnly value={`${apiOrigin}/api/mcp`} />
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => copyText(`${apiOrigin}/api/mcp`, "mcp-url")}
-                >
-                  {copiedKey === "mcp-url" ? <CheckCircle size={14} /> : <Copy size={14} />}
-                </button>
-              </div>
-              <p className="muted activity-meta" style={{ marginTop: "4px" }}>
-                When prompted on the OAuth consent screen, paste this agent&apos;s API key (
-                <code>tb_agent_...</code>).
-              </p>
-            </div>
-
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <div className="context-panel-header" style={{ marginBottom: "6px" }}>
-                <label style={{ marginBottom: 0 }}>
-                  Stdio MCP Config (Antigravity, Claude Desktop, Cursor)
-                </label>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => copyText(mcpStdioConfig, "mcp-json")}
-                >
-                  {copiedKey === "mcp-json" ? (
-                    <>
-                      <CheckCircle size={14} /> Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy size={14} /> Copy JSON
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="metadata-json">{mcpStdioConfig}</pre>
-            </div>
-          </div>
-        )}
+        {activeTab === "mcp" && <McpSetup agent={current} project={selectedWorkspace} error={statusError} />}
 
         <div className="modal-actions">
           <button type="button" className="secondary" onClick={onClose}>

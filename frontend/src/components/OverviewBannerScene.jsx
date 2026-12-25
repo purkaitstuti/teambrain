@@ -1,3 +1,4 @@
+import AgentLogo from "./AgentLogo";
 import sceneImg from "../assets/overview-collab-scene.jpg";
 
 export default function OverviewBannerScene({
@@ -46,16 +47,16 @@ export default function OverviewBannerScene({
 
         {/* Platform labels floating cleanly over the 4 holographic assistant panels */}
         <span className="tb-holo-tag tb-tag-gpt">
-          <i style={{ background: "#20A879" }} /> ChatGPT
+          <AgentLogo platform="ChatGPT" size={15} />ChatGPT
         </span>
         <span className="tb-holo-tag tb-tag-claude">
-          <i style={{ background: "#D97706" }} /> Claude
+          <AgentLogo platform="Claude" size={15} />Claude
         </span>
         <span className="tb-holo-tag tb-tag-ag">
-          <i style={{ background: "#D95B96" }} /> Antigravity
+          <AgentLogo platform="Antigravity" size={15} />Antigravity
         </span>
         <span className="tb-holo-tag tb-tag-gemini">
-          <i style={{ background: "#0EA5E9" }} /> Gemini
+          <AgentLogo platform="Gemini" size={15} />Gemini
         </span>
 
         {/* Floating glass status chips (real counts + decorative progress indicator) */}

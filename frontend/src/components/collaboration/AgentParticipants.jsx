@@ -1,4 +1,5 @@
-import { Bot, User, UserCheck, Lock, Clock, Activity } from "lucide-react";
+import AgentLogo from "../AgentLogo";
+import { User, UserCheck, Lock, Clock, Activity } from "lucide-react";
 import { formatTimestamp } from "./formatTimestamp";
 
 export default function AgentParticipants({ members = [], error, busy }) {
@@ -45,7 +46,7 @@ export default function AgentParticipants({ members = [], error, busy }) {
             return (
               <article key={m.id || identity.agent_id} className="participant-card">
                 <div className="participant-avatar">
-                  <Bot size={22} />
+                  <AgentLogo platform={identity.platform} agentId={identity.agent_id} size={24} />
                 </div>
                 <div className="participant-info">
                   <h3 className="participant-name">

@@ -1,4 +1,5 @@
-import { Clock, Bot, Activity, Play, Pause, RefreshCw, CheckCircle2 } from "lucide-react";
+import AgentLogo from "../AgentLogo";
+import { Clock, Activity, Play, Pause, RefreshCw, CheckCircle2 } from "lucide-react";
 
 const STAGE_LABELS = {
   planning: "Planning",
@@ -50,7 +51,7 @@ export default function OrchestrationRunStatus({ run, onStageChange, busy }) {
         </div>
         <div className="status-card">
           <div className="status-label">Current Agent</div>
-          <div className="status-value">{run.current_agent?.name || run.current_agent_id || "\u2014"}</div>
+          <div className="status-value">{(run.current_agent || run.current_agent_id) && <AgentLogo platform={run.current_agent?.platform} agentId={run.current_agent_id} />}{run.current_agent?.name || run.current_agent_id || "\u2014"}</div>
         </div>
       </div>
 

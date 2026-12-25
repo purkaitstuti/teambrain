@@ -1,9 +1,5 @@
-import { Bot, Activity, AlertCircle, Loader2, ArrowRight, CheckCircle2 } from "lucide-react";
-
-const PROVIDER_ICONS = {
-  openai: <Bot size={14} />,
-  anthropic: <ArrowRight size={14} />,
-};
+import AgentLogo from "../AgentLogo";
+import { Activity, AlertCircle, Loader2, CheckCircle2 } from "lucide-react";
 
 export default function OrchestrationTimeline({ run, assignments, onInvoke, onDeliver, onRequestReview, busy }) {
   const items = assignments || [];
@@ -26,7 +22,7 @@ export default function OrchestrationTimeline({ run, assignments, onInvoke, onDe
         <div className="timeline-list">
           {items.map((a) => {
             const isDone = a.status === "completed" || a.status === "failed";
-            const providerIcon = PROVIDER_ICONS[a.provider_name] || <Bot size={14} />;
+            const providerIcon = <AgentLogo platform={a.provider_name} agentId={a.agent_id} />;
             return (
               <div key={a.id} className={`timeline-item ${a.status}`}>
                 <div className="timeline-header">
