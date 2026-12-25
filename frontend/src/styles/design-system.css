@@ -1433,6 +1433,15 @@ code, pre, .mono {
   }
   .main {
     padding: 20px 16px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+  .agent-activity-section,
+  .project-agents-group,
+  .tb-proj-graph-wrap {
+    min-width: 0;
+    max-width: 100%;
   }
   .tb-stats-5 {
     grid-template-columns: repeat(2, minmax(0, 1fr));

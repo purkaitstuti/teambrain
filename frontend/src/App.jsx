@@ -4093,7 +4093,7 @@ function App() {
           )}
           {agentToRemove && (
             <div className="modal-overlay" onClick={() => !removeAgentBusy && setAgentToRemove(null)}>
-              <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+              <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
                 <div className="modal-header">
                   <h2 style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                     <Trash2 size={18} style={{ color: "#ef4444" }} /> Remove Agent

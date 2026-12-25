@@ -1956,7 +1956,7 @@ button.nav.active {
 
 .agents-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
   gap: 14px;
   margin-bottom: 22px;
 }
@@ -1970,6 +1970,9 @@ button.nav.active {
   flex-direction: column;
   gap: 8px;
   color: #FFFFFF;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .agent-connection-card .muted,
@@ -1982,6 +1985,8 @@ button.nav.active {
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
 }
 
 .agent-connection-header.agent-connection-header--nowrap {
@@ -1991,6 +1996,7 @@ button.nav.active {
 .agent-header-main {
   min-width: 0;
   flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .agent-card-remove-btn {
@@ -1998,6 +2004,9 @@ button.nav.active {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  white-space: nowrap;
   padding: 5px 10px;
   border-radius: 8px;
   background: rgba(239, 68, 68, 0.14);
@@ -2007,6 +2016,16 @@ button.nav.active {
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+@media (max-width: 640px) {
+  .agents-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-card-remove-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
 }
 
 .agent-card-remove-btn:hover {
