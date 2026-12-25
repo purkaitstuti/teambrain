@@ -3359,10 +3359,6 @@ function App() {
                       );
                     };
 
-                    const unassignedAgents = connectedAgents.filter(
-                      (a) => !(a.workspace_ids && a.workspace_ids.length > 0)
-                    );
-
                     return (
                       <>
                         {workspaces.map((ws) => {
@@ -3412,19 +3408,6 @@ function App() {
                           );
                         })}
 
-                        {unassignedAgents.length > 0 && (
-                          <div className="project-agents-group">
-                            <div className="project-agents-group-header">
-                              <div>
-                                <h3>Unassigned Agents ({unassignedAgents.length})</h3>
-                                <p className="muted activity-meta">Not linked to a specific project yet — select a project in the dropdown on your agent card to move it under a project.</p>
-                              </div>
-                            </div>
-                            <div className="agents-grid" style={{ marginBottom: 0 }}>
-                              {unassignedAgents.map((a) => renderAgentCard(a, "unassigned"))}
-                            </div>
-                          </div>
-                        )}
                       </>
                     );
                   })()}
