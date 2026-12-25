@@ -59,7 +59,7 @@ export default function MemoryKnowledgeGraph({ memories = [], onSelectMemory }) 
               <div className="tb-kg-nodes">
                 {items.map((m) => {
                   const id = String(m.db_id ?? m.id);
-                  const accent = m.agent_platform ? getPlatformAccent(m.agent_platform) : "#94A3B8";
+                  const accent = m.agent_platform ? getPlatformAccent(m.agent_platform) : "#F3ADC9";
                   const title = m.title || m.name || "Untitled Memory";
                   return (
                     <button

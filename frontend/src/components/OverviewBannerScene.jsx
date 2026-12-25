@@ -33,10 +33,10 @@ export default function OverviewBannerScene({
           <circle r="2.6" fill="#F5B642" className="network-particle">
             <animateMotion dur="3.7s" repeatCount="indefinite" begin="0.4s" path="M 278 78 Q 238 118 200 154" />
           </circle>
-          <circle r="2.5" fill="#8B75FF" className="network-particle">
+          <circle r="2.5" fill="#D95B96" className="network-particle">
             <animateMotion dur="3.0s" repeatCount="indefinite" begin="0.8s" path="M 78 148 Q 140 152 200 154" />
           </circle>
-          <circle r="2.5" fill="#42D9F5" className="network-particle">
+          <circle r="2.5" fill="#F3ADC9" className="network-particle">
             <animateMotion dur="3.5s" repeatCount="indefinite" begin="1.1s" path="M 326 146 Q 262 150 200 154" />
           </circle>
         </svg>
@@ -46,16 +46,16 @@ export default function OverviewBannerScene({
 
         {/* Platform labels floating cleanly over the 4 holographic assistant panels */}
         <span className="tb-holo-tag tb-tag-gpt">
-          <i style={{ background: "#35D49A" }} /> ChatGPT
+          <i style={{ background: "#20A879" }} /> ChatGPT
         </span>
         <span className="tb-holo-tag tb-tag-claude">
-          <i style={{ background: "#F5B642" }} /> Claude
+          <i style={{ background: "#D97706" }} /> Claude
         </span>
         <span className="tb-holo-tag tb-tag-ag">
-          <i style={{ background: "#8B75FF" }} /> Antigravity
+          <i style={{ background: "#D95B96" }} /> Antigravity
         </span>
         <span className="tb-holo-tag tb-tag-gemini">
-          <i style={{ background: "#42D9F5" }} /> Gemini
+          <i style={{ background: "#0EA5E9" }} /> Gemini
         </span>
 
         {/* Floating glass status chips (real counts + decorative progress indicator) */}

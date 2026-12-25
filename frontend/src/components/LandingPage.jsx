@@ -26,21 +26,21 @@ const STEPS = [
     title: "Connect",
     icon: Plug,
     desc: "Link your AI tools via OAuth 2.1 or API keys and invite your team.",
-    color: "#8B75FF",
+    color: "#D95B96",
   },
   {
     num: "02",
     title: "Collaborate",
     icon: MessageSquare,
     desc: "Work across ChatGPT, Claude, Antigravity, or Cursor in your preferred model.",
-    color: "#42D9F5",
+    color: "#F3ADC9",
   },
   {
     num: "03",
     title: "Remember",
     icon: Database,
     desc: "Save knowledge once. Every authorized collaborator and agent retrieves it.",
-    color: "#35D49A",
+    color: "#FFFFFF",
   },
 ];
 

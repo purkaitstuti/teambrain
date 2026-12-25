@@ -3,16 +3,16 @@ import { useMemo, useState } from "react";
 const PLATFORM_ACCENTS = {
   chatgpt: "#35D49A",
   claude: "#F5B642",
-  gemini: "#6E8BFF",
-  antigravity: "#8B75FF",
-  cursor: "#42D9F5",
-  deepseek: "#94A3B8",
-  custom: "#A78BFA",
+  gemini: "#60A5FA",
+  antigravity: "#D95B96",
+  cursor: "#F3ADC9",
+  deepseek: "#E2E8F0",
+  custom: "#D95B96",
 };
 
 export function getPlatformAccent(platform) {
   const key = String(platform || "custom").toLowerCase();
-  return PLATFORM_ACCENTS[key] || "#8B75FF";
+  return PLATFORM_ACCENTS[key] || "#D95B96";
 }
 
 export default function ProjectConnectionGraph({
@@ -67,27 +67,27 @@ export default function ProjectConnectionGraph({
       >
         <defs>
           <radialGradient id={`pg-glow-${workspace.id}`} cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#8B75FF" stopOpacity="0.34" />
-            <stop offset="60%" stopColor="#42D9F5" stopOpacity="0.1" />
-            <stop offset="100%" stopColor="#080B14" stopOpacity="0" />
+            <stop offset="0%" stopColor="#D95B96" stopOpacity="0.38" />
+            <stop offset="60%" stopColor="#7B2857" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="#270D20" stopOpacity="0" />
           </radialGradient>
         </defs>
 
         <circle cx={layout.cx} cy={layout.cy} r="130" fill={`url(#pg-glow-${workspace.id})`} />
-        <circle cx={layout.cx} cy={layout.cy} r="118" fill="none" stroke="#222E47" strokeDasharray="4 7" strokeWidth="1" />
+        <circle cx={layout.cx} cy={layout.cy} r="118" fill="none" stroke="#5A2344" strokeDasharray="4 7" strokeWidth="1.2" />
 
         {layout.nodes.map(({ agent, d, accent, dur, delay }) => {
           const active = hoveredId === null || hoveredId === agent.agent_id;
           const isError = agent.integration_level === "sync_error";
-          const strokeColor = isError ? "#F87171" : accent;
+          const strokeColor = isError ? "#FCA5A5" : accent;
           return (
             <g key={`edge-${agent.agent_id}`} style={{ opacity: active ? 1 : 0.22, transition: "opacity 0.2s ease" }}>
-              <path d={d} fill="none" stroke={strokeColor} strokeOpacity={hoveredId === agent.agent_id ? "0.78" : "0.28"} strokeWidth={hoveredId === agent.agent_id ? "2.2" : "1.5"} />
-              <path d={d} fill="none" stroke={strokeColor} strokeOpacity="0.65" strokeWidth="1.2" strokeDasharray="5 12" className="network-flow-dash" />
-              <circle r="2.8" fill={strokeColor} className="network-particle">
+              <path d={d} fill="none" stroke={strokeColor} strokeOpacity={hoveredId === agent.agent_id ? "0.9" : "0.38"} strokeWidth={hoveredId === agent.agent_id ? "2.4" : "1.6"} />
+              <path d={d} fill="none" stroke={strokeColor} strokeOpacity="0.72" strokeWidth="1.25" strokeDasharray="5 12" className="network-flow-dash" />
+              <circle r="3" fill={strokeColor} className="network-particle">
                 <animateMotion dur={dur} repeatCount="indefinite" begin={delay} path={d} />
               </circle>
-              <circle r="2.2" fill="#42D9F5" className="network-particle" opacity="0.85">
+              <circle r="2.3" fill="#F3ADC9" className="network-particle" opacity="0.92">
                 <animateMotion dur={dur} repeatCount="indefinite" begin={delay} path={d} keyPoints="1;0" keyTimes="0;1" calcMode="linear" />
               </circle>
             </g>
@@ -96,12 +96,12 @@ export default function ProjectConnectionGraph({
 
         {/* Central Project Node */}
         <g transform={`translate(${layout.cx}, ${layout.cy})`}>
-          <circle r="52" fill="#0D1320" stroke="#8B75FF" strokeOpacity="0.65" strokeWidth="1.8" />
-          <circle r="43" fill="#141C2D" stroke="#253252" strokeWidth="1" />
-          <text y="-4" textAnchor="middle" fill="#F5F6FA" fontSize="11.5" fontWeight="700">
+          <circle r="52" fill="#270D20" stroke="#D95B96" strokeOpacity="0.78" strokeWidth="1.8" />
+          <circle r="43" fill="#7B2857" stroke="#F3ADC9" strokeOpacity="0.55" strokeWidth="1.2" />
+          <text y="-4" textAnchor="middle" fill="#FFFFFF" fontSize="11.5" fontWeight="700">
             {workspace.name.length > 14 ? `${workspace.name.slice(0, 13)}…` : workspace.name}
           </text>
-          <text y="12" textAnchor="middle" fill="#42D9F5" fontSize="8.5" fontWeight="600" letterSpacing="0.7">
+          <text y="12" textAnchor="middle" fill="#F3ADC9" fontSize="8.5" fontWeight="600" letterSpacing="0.7">
             PROJECT CORE
           </text>
         </g>
@@ -110,7 +110,7 @@ export default function ProjectConnectionGraph({
         {layout.nodes.map(({ agent, x, y, accent }) => {
           const isHovered = hoveredId === agent.agent_id;
           const isError = agent.integration_level === "sync_error";
-          const color = isError ? "#F87171" : accent;
+          const color = isError ? "#FCA5A5" : accent;
           return (
             <g
               key={agent.agent_id}
@@ -126,16 +126,16 @@ export default function ProjectConnectionGraph({
                 width="136"
                 height="52"
                 rx="13"
-                fill={isHovered ? "#1E2942" : "#141C2D"}
+                fill={isHovered ? "#7B2857" : "#3E1532"}
                 stroke={color}
-                strokeOpacity={isHovered ? "0.95" : "0.5"}
-                strokeWidth={isHovered ? "1.8" : "1.2"}
+                strokeOpacity={isHovered ? "1" : "0.68"}
+                strokeWidth={isHovered ? "1.9" : "1.25"}
               />
               <circle cx="-52" cy="-7" r="3.5" fill={color} />
-              <text x="-42" y="-3" fill="#F5F6FA" fontSize="11" fontWeight="600">
+              <text x="-42" y="-3" fill="#FFFFFF" fontSize="11" fontWeight="600">
                 {agent.name.length > 14 ? `${agent.name.slice(0, 13)}…` : agent.name}
               </text>
-              <text x="0" y="13" textAnchor="middle" fill="#929DB3" fontSize="8.8">
+              <text x="0" y="13" textAnchor="middle" fill="#F3ADC9" fontSize="8.8">
                 {(agent.platform_info?.label || agent.platform)} · {agent.integration_label || "Launch only"}
               </text>
             </g>

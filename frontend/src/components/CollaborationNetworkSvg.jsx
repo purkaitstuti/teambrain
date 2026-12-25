@@ -7,26 +7,26 @@ const HERO_NODES = [
   { id: "u4", label: "User 4", detail: "Researcher · Gemini (Planned / API)", group: "user" },
   { id: "gpt", label: "ChatGPT", detail: "MCP Supported · OAuth 2.1 + PKCE", group: "model", color: "#35D49A" },
   { id: "claude", label: "Claude", detail: "MCP Supported · OAuth 2.1 & Stdio", group: "model", color: "#F5B642" },
-  { id: "ag", label: "Antigravity", detail: "MCP Supported · Stdio / HTTP", group: "model", color: "#8B75FF" },
-  { id: "gem", label: "Gemini", detail: "Planned / Custom API integration", group: "model", color: "#6E8BFF" },
-  { id: "cur", label: "Cursor", detail: "MCP Supported · Stdio / HTTP", group: "model", color: "#42D9F5" },
-  { id: "ds", label: "DeepSeek", detail: "Planned / Custom API integration", group: "model", color: "#94A3B8" },
-  { id: "cust", label: "Custom Agents", detail: "Supported · REST API & Python SDK", group: "model", color: "#A78BFA" },
-  { id: "core", label: "TeamBrain Core", detail: "Central collective memory layer — RBAC, attribution, history & conflict detection", group: "core", color: "#42D9F5" },
+  { id: "ag", label: "Antigravity", detail: "MCP Supported · Stdio / HTTP", group: "model", color: "#D95B96" },
+  { id: "gem", label: "Gemini", detail: "Planned / Custom API integration", group: "model", color: "#60A5FA" },
+  { id: "cur", label: "Cursor", detail: "MCP Supported · Stdio / HTTP", group: "model", color: "#F3ADC9" },
+  { id: "ds", label: "DeepSeek", detail: "Planned / Custom API integration", group: "model", color: "#E2E8F0" },
+  { id: "cust", label: "Custom Agents", detail: "Supported · REST API & Python SDK", group: "model", color: "#D95B96" },
+  { id: "core", label: "TeamBrain Core", detail: "Central collective memory layer — RBAC, attribution, history & conflict detection", group: "core", color: "#F3ADC9" },
 ];
 
 const HERO_PATHS = [
   { id: "u1-gpt", from: "u1", to: "gpt", d: "M 92 108 C 148 108, 162 118, 206 118", color: "#35D49A", dur: "3.4s", delay: "0s" },
   { id: "u2-claude", from: "u2", to: "claude", d: "M 92 216 C 148 216, 162 206, 206 206", color: "#F5B642", dur: "3.9s", delay: "0.4s" },
-  { id: "u3-ag", from: "u3", to: "ag", d: "M 548 108 C 492 108, 478 118, 434 118", color: "#8B75FF", dur: "3.6s", delay: "0.2s" },
-  { id: "u4-gem", from: "u4", to: "gem", d: "M 548 216 C 492 216, 478 206, 434 206", color: "#6E8BFF", dur: "4.1s", delay: "0.6s" },
+  { id: "u3-ag", from: "u3", to: "ag", d: "M 548 108 C 492 108, 478 118, 434 118", color: "#D95B96", dur: "3.6s", delay: "0.2s" },
+  { id: "u4-gem", from: "u4", to: "gem", d: "M 548 216 C 492 216, 478 206, 434 206", color: "#60A5FA", dur: "4.1s", delay: "0.6s" },
   { id: "gpt-core", from: "gpt", to: "core", d: "M 244 134 C 276 156, 286 184, 320 202", color: "#35D49A", dur: "2.8s", delay: "0.1s", rev: true },
   { id: "claude-core", from: "claude", to: "core", d: "M 244 212 C 274 214, 290 218, 320 218", color: "#F5B642", dur: "3.1s", delay: "0.5s", rev: true },
-  { id: "ag-core", from: "ag", to: "core", d: "M 396 134 C 364 156, 354 184, 320 202", color: "#8B75FF", dur: "2.9s", delay: "0.3s", rev: true },
-  { id: "gem-core", from: "gem", to: "core", d: "M 396 212 C 366 214, 350 218, 320 218", color: "#6E8BFF", dur: "3.3s", delay: "0.7s", rev: true },
-  { id: "cur-core", from: "cur", to: "core", d: "M 188 332 C 232 304, 274 274, 320 248", color: "#42D9F5", dur: "3.8s", delay: "0.9s" },
-  { id: "ds-core", from: "ds", to: "core", d: "M 320 356 L 320 264", color: "#94A3B8", dur: "4.2s", delay: "1.1s" },
-  { id: "cust-core", from: "cust", to: "core", d: "M 452 332 C 408 304, 366 274, 320 248", color: "#A78BFA", dur: "3.7s", delay: "0.8s" },
+  { id: "ag-core", from: "ag", to: "core", d: "M 396 134 C 364 156, 354 184, 320 202", color: "#D95B96", dur: "2.9s", delay: "0.3s", rev: true },
+  { id: "gem-core", from: "gem", to: "core", d: "M 396 212 C 366 214, 350 218, 320 218", color: "#60A5FA", dur: "3.3s", delay: "0.7s", rev: true },
+  { id: "cur-core", from: "cur", to: "core", d: "M 188 332 C 232 304, 274 274, 320 248", color: "#F3ADC9", dur: "3.8s", delay: "0.9s" },
+  { id: "ds-core", from: "ds", to: "core", d: "M 320 356 L 320 264", color: "#E2E8F0", dur: "4.2s", delay: "1.1s" },
+  { id: "cust-core", from: "cust", to: "core", d: "M 452 332 C 408 304, 366 274, 320 248", color: "#D95B96", dur: "3.7s", delay: "0.8s" },
 ];
 
 export function LandingHeroNetwork() {
@@ -58,30 +58,30 @@ export function LandingHeroNetwork() {
       >
         <defs>
           <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#8B75FF" stopOpacity="0.45" />
-            <stop offset="52%" stopColor="#42D9F5" stopOpacity="0.16" />
-            <stop offset="100%" stopColor="#080B14" stopOpacity="0" />
+            <stop offset="0%" stopColor="#D95B96" stopOpacity="0.46" />
+            <stop offset="52%" stopColor="#7B2857" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#270D20" stopOpacity="0" />
           </radialGradient>
           <linearGradient id="coreRing" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#8B75FF" />
-            <stop offset="100%" stopColor="#42D9F5" />
+            <stop offset="0%" stopColor="#D95B96" />
+            <stop offset="100%" stopColor="#F3ADC9" />
           </linearGradient>
         </defs>
 
-        <circle cx="320" cy="218" r="172" fill="none" stroke="#1E2942" strokeDasharray="3 7" strokeWidth="1" />
-        <circle cx="320" cy="218" r="120" fill="none" stroke="#263456" strokeWidth="1" />
+        <circle cx="320" cy="218" r="172" fill="none" stroke="#5A2344" strokeDasharray="3 7" strokeWidth="1.2" />
+        <circle cx="320" cy="218" r="120" fill="none" stroke="#7B2857" strokeWidth="1.1" />
         <circle cx="320" cy="218" r="102" fill="url(#coreGlow)" className="hero-core-pulse" />
 
         {HERO_PATHS.map((p) => {
           const lit = isEdgeHighlighted(p);
           return (
-            <g key={p.id} style={{ opacity: lit ? 1 : 0.16, transition: "opacity 0.22s ease" }}>
-              <path d={p.d} fill="none" stroke={p.color} strokeOpacity={hovered && lit ? "0.7" : "0.26"} strokeWidth={hovered && lit ? "2.1" : "1.6"} />
+            <g key={p.id} style={{ opacity: lit ? 1 : 0.18, transition: "opacity 0.22s ease" }}>
+              <path d={p.d} fill="none" stroke={p.color} strokeOpacity={hovered && lit ? "0.85" : "0.36"} strokeWidth={hovered && lit ? "2.1" : "1.6"} />
               <path
                 d={p.d}
                 fill="none"
                 stroke={p.color}
-                strokeOpacity="0.6"
+                strokeOpacity="0.68"
                 strokeWidth="1.25"
                 strokeDasharray="6 14"
                 className="network-flow-dash"
@@ -90,7 +90,7 @@ export function LandingHeroNetwork() {
                 <animateMotion dur={p.dur} repeatCount="indefinite" begin={p.delay} path={p.d} />
               </circle>
               {p.rev && (
-                <circle r="2.4" fill="#42D9F5" className="network-particle" opacity="0.88">
+                <circle r="2.4" fill="#F3ADC9" className="network-particle" opacity="0.92">
                   <animateMotion
                     dur={p.dur}
                     repeatCount="indefinite"
@@ -109,8 +109,8 @@ export function LandingHeroNetwork() {
         {[
           { id: "u1", x: 56, y: 108, label: "User 1", sub: "Architect", tone: "#35D49A", initials: "U1" },
           { id: "u2", x: 56, y: 216, label: "User 2", sub: "Backend", tone: "#F5B642", initials: "U2" },
-          { id: "u3", x: 584, y: 108, label: "User 3", sub: "Frontend", tone: "#8B75FF", initials: "U3" },
-          { id: "u4", x: 584, y: 216, label: "User 4", sub: "Research", tone: "#6E8BFF", initials: "U4" },
+          { id: "u3", x: 584, y: 108, label: "User 3", sub: "Frontend", tone: "#D95B96", initials: "U3" },
+          { id: "u4", x: 584, y: 216, label: "User 4", sub: "Research", tone: "#F3ADC9", initials: "U4" },
         ].map((u) => (
           <g
             key={u.id}
@@ -119,19 +119,19 @@ export function LandingHeroNetwork() {
             onMouseEnter={() => setHovered(u.id)}
             onMouseLeave={() => setHovered(null)}
           >
-            <circle r={hovered === u.id ? "24" : "22"} fill="#141C2D" stroke={u.tone} strokeWidth={hovered === u.id ? "2" : "1.4"} strokeOpacity={hovered === u.id ? "1" : "0.7"} />
+            <circle r={hovered === u.id ? "24" : "22"} fill="#3C1430" stroke={u.tone} strokeWidth={hovered === u.id ? "2" : "1.4"} strokeOpacity={hovered === u.id ? "1" : "0.78"} />
             <circle r="15" fill={u.tone} fillOpacity="0.16" />
-            <text y="4" textAnchor="middle" fill="#F5F6FA" fontSize="11" fontWeight="600">{u.initials}</text>
-            <text y="38" textAnchor="middle" fill="#F5F6FA" fontSize="10.5" fontWeight="600">{u.label}</text>
-            <text y="50" textAnchor="middle" fill="#929DB3" fontSize="9">{u.sub}</text>
+            <text y="4" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="600">{u.initials}</text>
+            <text y="38" textAnchor="middle" fill="#FFFFFF" fontSize="10.5" fontWeight="600">{u.label}</text>
+            <text y="50" textAnchor="middle" fill="#F3ADC9" fontSize="9">{u.sub}</text>
           </g>
         ))}
 
         {[
           { id: "gpt", x: 206, y: 118, w: 94, name: "ChatGPT", tag: "MCP · OAuth", color: "#35D49A" },
           { id: "claude", x: 206, y: 206, w: 94, name: "Claude", tag: "MCP · OAuth", color: "#F5B642" },
-          { id: "ag", x: 434, y: 118, w: 104, name: "Antigravity", tag: "MCP · Stdio", color: "#8B75FF" },
-          { id: "gem", x: 434, y: 206, w: 94, name: "Gemini", tag: "Planned / API", color: "#6E8BFF" },
+          { id: "ag", x: 434, y: 118, w: 104, name: "Antigravity", tag: "MCP · Stdio", color: "#D95B96" },
+          { id: "gem", x: 434, y: 206, w: 94, name: "Gemini", tag: "Planned / API", color: "#60A5FA" },
         ].map((m) => (
           <g
             key={m.id}
@@ -146,21 +146,21 @@ export function LandingHeroNetwork() {
               width={m.w}
               height="48"
               rx="12"
-              fill={hovered === m.id ? "#1E2942" : "#161F33"}
+              fill={hovered === m.id ? "#7B2857" : "#3E1532"}
               stroke={m.color}
-              strokeOpacity={hovered === m.id ? "1" : "0.58"}
+              strokeOpacity={hovered === m.id ? "1" : "0.68"}
               strokeWidth={hovered === m.id ? "1.8" : "1.25"}
             />
             <circle cx={-m.w / 2 + 12} cy="-6" r="3" fill={m.color} />
-            <text x="2" y="-3" textAnchor="middle" fill="#F5F6FA" fontSize="11.5" fontWeight="600">{m.name}</text>
-            <text x="0" y="13" textAnchor="middle" fill="#929DB3" fontSize="9">{m.tag}</text>
+            <text x="2" y="-3" textAnchor="middle" fill="#FFFFFF" fontSize="11.5" fontWeight="600">{m.name}</text>
+            <text x="0" y="13" textAnchor="middle" fill="#F3ADC9" fontSize="9">{m.tag}</text>
           </g>
         ))}
 
         {[
-          { id: "cur", x: 188, y: 342, name: "Cursor", sub: "MCP · Stdio", color: "#42D9F5" },
-          { id: "ds", x: 320, y: 364, name: "DeepSeek", sub: "Planned / API", color: "#94A3B8" },
-          { id: "cust", x: 452, y: 342, name: "Custom Agents", sub: "SDK · HTTP", color: "#A78BFA" },
+          { id: "cur", x: 188, y: 342, name: "Cursor", sub: "MCP · Stdio", color: "#F3ADC9" },
+          { id: "ds", x: 320, y: 364, name: "DeepSeek", sub: "Planned / API", color: "#E2E8F0" },
+          { id: "cust", x: 452, y: 342, name: "Custom Agents", sub: "SDK · HTTP", color: "#D95B96" },
         ].map((m) => (
           <g
             key={m.id}
@@ -175,13 +175,13 @@ export function LandingHeroNetwork() {
               width="112"
               height="44"
               rx="11"
-              fill={hovered === m.id ? "#1E2942" : "#141C2D"}
+              fill={hovered === m.id ? "#7B2857" : "#3E1532"}
               stroke={m.color}
-              strokeOpacity={hovered === m.id ? "0.95" : "0.45"}
+              strokeOpacity={hovered === m.id ? "0.95" : "0.6"}
               strokeWidth={hovered === m.id ? "1.6" : "1.1"}
             />
-            <text y="-2" textAnchor="middle" fill="#F5F6FA" fontSize="11" fontWeight="600">{m.name}</text>
-            <text y="12" textAnchor="middle" fill="#929DB3" fontSize="8.8">{m.sub}</text>
+            <text y="-2" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="600">{m.name}</text>
+            <text y="12" textAnchor="middle" fill="#F3ADC9" fontSize="8.8">{m.sub}</text>
           </g>
         ))}
 
@@ -191,17 +191,17 @@ export function LandingHeroNetwork() {
           onMouseEnter={() => setHovered("core")}
           onMouseLeave={() => setHovered(null)}
         >
-          <circle r="49" fill="#0D1320" stroke="url(#coreRing)" strokeWidth="2.1" />
-          <circle r="39" fill="#141C2D" stroke="#2D3B5E" strokeWidth="1" />
-          <text y="-5" textAnchor="middle" fill="#F5F6FA" fontSize="12.5" fontWeight="700" letterSpacing="0.2">TeamBrain</text>
-          <text y="11" textAnchor="middle" fill="#42D9F5" fontSize="8.5" fontWeight="600" letterSpacing="0.8">SHARED MEMORY</text>
+          <circle r="49" fill="#270D20" stroke="url(#coreRing)" strokeWidth="2.1" />
+          <circle r="39" fill="#7B2857" stroke="#D95B96" strokeWidth="1" />
+          <text y="-5" textAnchor="middle" fill="#FFFFFF" fontSize="12.5" fontWeight="700" letterSpacing="0.2">TeamBrain</text>
+          <text y="11" textAnchor="middle" fill="#F3ADC9" fontSize="8.5" fontWeight="600" letterSpacing="0.8">SHARED MEMORY</text>
         </g>
       </svg>
 
       <div className="hero-network-inspector">
         {hoveredInfo ? (
           <>
-            <strong style={{ color: hoveredInfo.color || "#F5F6FA" }}>{hoveredInfo.label}</strong>
+            <strong style={{ color: hoveredInfo.color || "#FFFFFF" }}>{hoveredInfo.label}</strong>
             <span>— {hoveredInfo.detail}</span>
           </>
         ) : (
@@ -212,8 +212,8 @@ export function LandingHeroNetwork() {
       <div className="hero-network-legend">
         <span><i style={{ background: "#35D49A" }} /> ChatGPT</span>
         <span><i style={{ background: "#F5B642" }} /> Claude</span>
-        <span><i style={{ background: "#8B75FF" }} /> Antigravity</span>
-        <span><i style={{ background: "#42D9F5" }} /> Retrieval Flow</span>
+        <span><i style={{ background: "#D95B96" }} /> Antigravity</span>
+        <span><i style={{ background: "#F3ADC9" }} /> Retrieval Flow</span>
       </div>
     </div>
   );
@@ -223,8 +223,8 @@ export function MultiUserProjectDiagram() {
   const lanes = [
     { user: "User A", role: "System Design", ai: "ChatGPT", status: "MCP Supported", color: "#35D49A" },
     { user: "User B", role: "API & Auth", ai: "Claude", status: "MCP Supported", color: "#F5B642" },
-    { user: "User C", role: "Implementation", ai: "Antigravity", status: "MCP Supported", color: "#8B75FF" },
-    { user: "User D", role: "Research", ai: "Gemini", status: "Planned / API", color: "#6E8BFF" },
+    { user: "User C", role: "Implementation", ai: "Antigravity", status: "MCP Supported", color: "#D95B96" },
+    { user: "User D", role: "Research", ai: "Gemini", status: "Planned / API", color: "#F3ADC9" },
   ];
 
   return (
