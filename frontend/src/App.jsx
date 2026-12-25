@@ -6,7 +6,7 @@ import {
   Search, Plus, Activity, Bot, Loader2,
   AlertCircle, CheckCircle, X,
   Send, RefreshCw, Wifi, WifiOff,
-  ChevronRight, Clock, FileText, Tag,
+  ChevronRight, Clock, Tag,
   Copy, ExternalLink, Edit, Trash2, Save, Eye,
   Users, User, UserPlus, UserCheck, UserX, Shield,
   BadgeCheck, BadgeX, Settings, ArrowRightLeft,
@@ -22,8 +22,6 @@ import {
   getMemory,
   correctMemory,
   deleteMemory,
-  listTasks,
-  getTask,
   listConnectedAgents,
   connectMyAgent,
   rotateMyAgentKey,
@@ -757,15 +755,6 @@ function App() {
     workspaceId: "",
   });
 
-  // Quick workspace task creation on Tasks view
-  const [quickTaskBusy, setQuickTaskBusy] = useState(false);
-  const [quickTaskForm, setQuickTaskForm] = useState({
-    workspaceId: "",
-    title: "",
-    description: "",
-    priority: "medium",
-  });
-
   const [connectionStatus, setConnectionStatus] = useState("checking");
   const [healthChecked, setHealthChecked] = useState(false);
 
@@ -781,8 +770,6 @@ function App() {
 
   const [authChecked, setAuthChecked] = useState(false);
   const [humanUser, setHumanUser] = useState(null);
-  const [tasks, setTasks] = useState([]);
-  const [selectedTask, setSelectedTask] = useState(null);
 
   // Workspace state
   const [workspaces, setWorkspaces] = useState([]);
@@ -923,7 +910,6 @@ function App() {
     setInviteNotice(null);
     setMemories([]);
     setFailedMemories([]);
-    setTasks([]);
     setActiveNav("overview");
   };
 
@@ -965,20 +951,10 @@ function App() {
     }
   };
 
-  const loadTasks = async () => {
-    try {
-      const data = await listTasks(null, null, 50);
-      setTasks(data.tasks || []);
-    } catch (err) {
-      console.warn("Failed to load tasks:", err.message);
-    }
-  };
-
   const handleNav = (view) => {
     setActiveNav(view);
     if (view === "failed-fixes") loadFailedFixes();
     if (view === "agent-activity") loadConnectedAgents();
-    if (view === "tasks") loadTasks();
     if (view === "workspaces") loadWorkspaces();
     if (view === "workspace-overview" && selectedWorkspace) {
       loadWorkspaceMembers(selectedWorkspace.workspace_id);
@@ -2261,7 +2237,6 @@ function App() {
     "shared-memory": "SHARED MEMORY",
     "failed-fixes": "FAILED FIXES",
     "agent-activity": "CONNECTED INTELLIGENCE",
-    "tasks": "TASKS",
     "workspaces": "PROJECTS",
     "workspace-overview": "PROJECT OVERVIEW",
     "workspace-members": "MEMBERS",
