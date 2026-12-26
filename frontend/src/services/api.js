@@ -207,6 +207,33 @@ export async function getWorkspace(workspaceId) {
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}`);
 }
 
+export function listProjectFiles(workspaceId, offset) {
+  return request(`/api/workspaces/${encodeURIComponent(workspaceId)}/files?offset=${offset}`, { cache: "no-store" });
+}
+
+// XMLHttpRequest exposes actual upload progress, including on slow connections.
+export function uploadProjectZip(workspaceId, file, progress, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${BASE_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/files`);
+    xhr.setRequestHeader("Content-Type", "application/zip");
+    xhr.setRequestHeader("X-Archive-Name", encodeURIComponent(file.name));
+    xhr.setRequestHeader("Authorization", `Bearer ${getHumanToken()}`);
+    xhr.responseType = "json";
+    xhr.timeout = 120000;
+    xhr.upload.onprogress = e => progress(Math.floor(100 * e.loaded / file.size));
+    xhr.upload.onload = () => progress(100);
+    xhr.onload = () => {
+      if (xhr.status === 202 && xhr.response?.files) resolve(xhr.response);
+      else reject(new Error(xhr.response?.detail || "Import failed. Check your project access and ZIP file."));
+    };
+    xhr.onerror = xhr.ontimeout = () => reject(new Error("Upload interrupted. Check Project Files before retrying."));
+    xhr.onabort = () => reject(new Error("Upload cancelled."));
+    signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(file);
+  });
+}
+
 export async function updateWorkspace(workspaceId, updates) {
   return request(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
     method: "PATCH",

@@ -1,4 +1,5 @@
 import AgentLogo, { AgentDirectory } from "./components/AgentLogo";
+import ProjectFiles, { UploadZip } from "./components/ProjectFiles";
 
 import { useState, useEffect, useRef } from "react";
 import {
@@ -796,6 +797,7 @@ function App() {
   // Workspace state
   const [workspaces, setWorkspaces] = useState([]);
   const [selectedWorkspace, setSelectedWorkspace] = useState(null);
+  const [fileRevision, setFileRevision] = useState(0);
 
   useEffect(() => {
     const active = selectedWorkspace || workspaces[0] || null;
@@ -1369,6 +1371,8 @@ function App() {
             </div>
           </div>
         );
+      case "workspace-files":
+        return <ProjectFiles key={`${selectedWorkspace.id}:${fileRevision}`} project={selectedWorkspace} user={humanUser} />;
       case "workspace-knowledge":
         return (
           <div>
@@ -2298,6 +2302,7 @@ function App() {
     "workspace-tasks": "PROJECT TASKS",
     "workspace-discussions": "DISCUSSIONS",
     "workspace-knowledge": "KNOWLEDGE",
+    "workspace-files": "PROJECT FILES",
     "workspace-reviews": "REVIEWS",
     "workspace-notifications": "NOTIFICATIONS",
     "workspace-settings": "WORKSPACE SETTINGS",
@@ -3550,6 +3555,9 @@ function App() {
                     <p className="muted">{selectedWorkspace.description || "No description"}</p>
                   </div>
                   <div className="workspace-actions">
+                    <UploadZip key={selectedWorkspace.id} project={selectedWorkspace}
+                      onImported={() => setFileRevision(n => n + 1)}
+                      viewFiles={() => handleNav("workspace-files")} />
                     <button className="secondary" onClick={() => setActiveNav("workspaces")}>
                       <Users size={16} /> All Projects
                     </button>
@@ -3565,6 +3573,7 @@ function App() {
                   <button className={`subnav ${activeNav === "workspace-tasks" ? "active" : ""}`} onClick={() => handleNav("workspace-tasks")}>Tasks</button>
                   <button className={`subnav ${activeNav === "workspace-discussions" ? "active" : ""}`} onClick={() => handleNav("workspace-discussions")}>Discussions</button>
                   <button className={`subnav ${activeNav === "workspace-knowledge" ? "active" : ""}`} onClick={() => handleNav("workspace-knowledge")}>Knowledge</button>
+                  <button className={`subnav ${activeNav === "workspace-files" ? "active" : ""}`} onClick={() => handleNav("workspace-files")}>Project Files</button>
                   <button className={`subnav ${activeNav === "workspace-reviews" ? "active" : ""}`} onClick={() => handleNav("workspace-reviews")}>Reviews</button>
                   <button className={`subnav ${activeNav === "workspace-notifications" ? "active" : ""}`} onClick={() => handleNav("workspace-notifications")}>Notifications</button>
                 </div>

@@ -202,6 +202,9 @@ def _mark_failed(db: Session, memory: Memory, error: Exception) -> Memory:
 
 
 def _mark_synced(db: Session, memory: Memory) -> Memory:
+    # ZIP bodies are a temporary retry buffer only. Reads use the Geniffy source.
+    if memory.extra_metadata.get("_project_archive") and memory.geniffy_source_id:
+        memory.content = ""
     memory.sync_status = SYNC_SYNCED
     memory.sync_error = None
     memory.sync_attempts = (memory.sync_attempts or 0) + 1
@@ -239,7 +242,7 @@ def create_memory(
     # Always generate a new UUID — never trust caller-provided external_id
     # to prevent collisions between independent memories.
     merged_metadata = dict(metadata or {})
-    for key in ("_geniffy_migration", "_correction_audit", "_deletion_audit", "correction_revision",
+    for key in ("_project_archive", "_geniffy_migration", "_correction_audit", "_deletion_audit", "correction_revision",
                 "correction_pending", "deletion_pending", "backfilled_from_geniffy"):
         merged_metadata.pop(key, None)
     external_id = str(uuid.uuid4())
@@ -328,6 +331,10 @@ def retry_sync(db: Session, memory_id: int) -> dict:
             source = jsonable_encoder(geniffy_service.get_source_by_external_id(external_id))
         except NotFoundError:
             result = geniffy_service.save_memory(memory.content, memory.title, labels, external_id=external_id)
+            if memory.extra_metadata.get("_project_archive") and (
+                result.get("status") != "learned" or not result.get("source_id")
+            ):
+                raise GeniffySyncError("Geniffy has not confirmed indexing for this import.")
         else:
             sid = source.get("id")
             if (not sid or source.get("external_id") != external_id or source.get("status") != "learned"
@@ -989,6 +996,11 @@ def correct_memory(db: Session, memory_id: int, new_text: str, actor_agent_id: s
     if not new_text.strip():
         raise ValueError("Correction cannot be blank.")
     actor_id = _resolve_agent_id(db, actor_agent_id)
+    if meta.get("_project_archive") and not row.content:
+        original = _retrieval_record(db, row)
+        if original["content_source"] != "geniffy":
+            raise GeniffySyncError("Read the imported source before correcting it. Retry when Geniffy is available.")
+        row.content = original["content"]
     revision = meta.get("correction_revision")
     if meta.get("correction_pending"):
         if new_text != row.content:

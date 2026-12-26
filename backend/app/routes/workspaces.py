@@ -2,9 +2,11 @@
 
 import secrets
 from typing import Literal
+from urllib.parse import unquote
 
 from sqlalchemy import select
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -21,7 +23,7 @@ from app.models.workspace import (
     has_permission,
 )
 from app.security import Principal, get_principal, require_human
-from app.services import idempotency_service
+from app.services import idempotency_service, project_files
 from app.services.workspace_service import (
     WorkspaceNotFoundError,
     WorkspacePermissionError,
@@ -355,6 +357,39 @@ def respond_to_invite(
     invite.responded_at = utcnow()
     db.commit()
     return {"status": "declined", "invite": _invite_to_dict(invite, db)}
+
+
+def _file_workspace(db, workspace_id_str, principal, permission):
+    workspace = get_workspace_by_id(db, workspace_id_str)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    require_workspace_access(db, workspace.id, human_user_id=principal.human_user_id, permission=permission)
+    return workspace.id
+
+
+@router.get("/{workspace_id_str}/files")
+def project_archives(workspace_id_str: str, offset: int = Query(0, ge=0),
+                     principal: Principal = Depends(require_human), db: Session = Depends(get_db)):
+    wid = _file_workspace(db, workspace_id_str, principal, "knowledge.read")
+    return project_files.list_archives(db, wid, offset)
+
+
+@router.post("/{workspace_id_str}/files", status_code=202)
+async def upload_archive(workspace_id_str: str, request: Request, x_archive_name: str = Header(),
+                         principal: Principal = Depends(require_human), db: Session = Depends(get_db)):
+    wid = await run_in_threadpool(_file_workspace, db, workspace_id_str, principal, "knowledge.create")
+    if request.headers.get("content-type") != "application/zip":
+        raise HTTPException(status_code=415, detail="Expected a ZIP archive.")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > project_files.MAX_UPLOAD:
+            raise HTTPException(status_code=413, detail="ZIP exceeds 4 MiB.")
+        data.extend(chunk)
+    try:
+        return await run_in_threadpool(project_files.stage_import, db, wid, principal.human_user_id,
+                                       unquote(x_archive_name), data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/{workspace_id_str}")

@@ -31,10 +31,10 @@ def save_memory(text: str, title: str | None = None, agent_labels: dict[str, str
     if external_id is None:
         external_id = str(uuid.uuid4())
     source = submit_source(text, title, agent_labels, external_id)
-    _get_memory_space().sources.wait(source.id)
+    receipt = _get_memory_space().sources.wait(source.id)
     return {
         "source_id": source.id,
-        "status": "learned",
+        "status": receipt.status,
         "external_id": external_id,
     }
 
