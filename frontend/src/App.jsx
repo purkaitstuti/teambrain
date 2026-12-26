@@ -750,7 +750,9 @@ function App() {
   }, [theme]);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState(null);
-  const [settingsDraft, setSettingsDraft] = useState({ name: "", description: "", status: "active" });
+  const [settingsDraft, setSettingsDraft] = useState({ name: "", description: "" });
+  const [projectToRemove, setProjectToRemove] = useState(null);
+  const [removeProjectError, setRemoveProjectError] = useState("");
 
   const integrationBadgeClass = (level) => {
     if (level === "mcp_connected") return "integration-mcp";
@@ -801,7 +803,6 @@ function App() {
       setSettingsDraft({
         name: active.name || "",
         description: active.description || "",
-        status: active.status || "active",
       });
     }
   }, [selectedWorkspace, workspaces]);
@@ -911,6 +912,7 @@ function App() {
     setHumanUser(null);
     setWorkspaces([]);
     setSelectedWorkspace(null);
+    setProjectToRemove(null);
     setCollabProjects([]);
     setCollabMembers([]);
     setCollabMessages([]);
@@ -1457,7 +1459,7 @@ function App() {
   // Workspace loading functions
   const loadWorkspaces = async () => {
     try {
-      const data = await listWorkspaces();
+      const data = (await listWorkspaces()).filter(ws => ws.status !== "archived");
       setWorkspaces(data);
       const manageable = data.filter((w) => ["owner", "admin"].includes(w.user_role));
       setSharedProjectId((prev) => {
@@ -1484,6 +1486,39 @@ function App() {
   };
 
   const sharedProject = workspaces.find((w) => w.workspace_id === sharedProjectId) || null;
+
+  const removeProjectButton = (ws) => ws.user_role === "owner" && (
+    <button type="button" className="danger" disabled={settingsBusy} onClick={(event) => {
+      event.stopPropagation();
+      setRemoveProjectError("");
+      setProjectToRemove(ws);
+    }}>
+      <Trash2 size={15} /> Remove Project
+    </button>
+  );
+
+  const removeProject = async () => {
+    if (!projectToRemove || settingsBusy) return;
+    setSettingsBusy(true);
+    setRemoveProjectError("");
+    try {
+      await updateWorkspace(projectToRemove.workspace_id, { status: "archived" });
+      if (selectedWorkspace?.id === projectToRemove.id) setSelectedWorkspace(null);
+      if (sharedProject?.id === projectToRemove.id) {
+        setMemories([]);
+        setContextResult(null);
+      }
+      setSettingsMsg(null);
+      await loadWorkspaces();
+      setProjectCreatedBanner(`“${projectToRemove.name}” was archived and removed from active projects.`);
+      setProjectToRemove(null);
+      setActiveNav("workspaces");
+    } catch (err) {
+      setRemoveProjectError(err.message || "Could not remove the project. Try again.");
+    } finally {
+      setSettingsBusy(false);
+    }
+  };
   const manageableProjects = workspaces.filter((w) => ["owner", "admin"].includes(w.user_role));
   const selectedInviteWorkspace =
     workspaces.find((w) => w.workspace_id === inviteWorkspaceId) ||
@@ -2508,6 +2543,7 @@ function App() {
                             <button className="secondary workspace-enter" onClick={(e) => { e.stopPropagation(); handleWorkspaceSelect(ws); }}>
                               Open Project
                             </button>
+                            {removeProjectButton(ws)}
                           </article>
                         ))}
                       </div>
@@ -3651,7 +3687,6 @@ function App() {
                           const updated = await updateWorkspace(targetWs.workspace_id, {
                             name: settingsDraft.name.trim(),
                             description: settingsDraft.description.trim(),
-                            status: settingsDraft.status,
                           });
                           setWorkspaces((prev) =>
                             prev.map((ws) => (ws.workspace_id === targetWs.workspace_id ? { ...ws, ...updated } : ws))
@@ -3688,18 +3723,6 @@ function App() {
                           disabled={!canEdit || settingsBusy}
                         />
                       </div>
-                      <div className="form-group">
-                        <label htmlFor="settings-status">Status</label>
-                        <select
-                          id="settings-status"
-                          value={settingsDraft.status}
-                          onChange={(e) => setSettingsDraft({ ...settingsDraft, status: e.target.value })}
-                          disabled={!canEdit || settingsBusy}
-                        >
-                          <option value="active">active</option>
-                          <option value="archived">archived</option>
-                        </select>
-                      </div>
                       {settingsMsg && (
                         <p className="muted" style={{ marginBottom: "10px" }}>{settingsMsg}</p>
                       )}
@@ -3710,6 +3733,7 @@ function App() {
                       ) : (
                         <p className="muted">Only workspace owners or admins can update project settings.</p>
                       )}
+                      {removeProjectButton(targetWs)}
                     </form>
                   )}
                 </section>
@@ -3750,6 +3774,7 @@ function App() {
                       <button className="secondary workspace-enter" onClick={(e) => { e.stopPropagation(); handleWorkspaceSelect(ws); }}>
                         Open Project
                       </button>
+                      {removeProjectButton(ws)}
                     </article>
                   ))}
                   {workspaces.length === 0 && (
@@ -4108,6 +4133,24 @@ function App() {
                 setAgentToRemove(agent);
               }}
             />
+          )}
+          {projectToRemove && (
+            <div className="modal-overlay">
+              <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-project-heading">
+                <div className="modal-header">
+                  <h2 id="remove-project-heading">Remove Project?</h2>
+                </div>
+                <p style={{ overflowWrap: "anywhere" }}>Archiving <strong>{projectToRemove.name}</strong> removes it from active projects for everyone. Members and agents will lose access.</p>
+                <p className="muted">Memories, tasks and history will be kept. You can’t restore this project from TeamBrain’s interface.</p>
+                {removeProjectError && <p role="alert">{removeProjectError}</p>}
+                <div className="modal-actions">
+                  <button autoFocus className="secondary" disabled={settingsBusy} onClick={() => setProjectToRemove(null)}>Cancel</button>
+                  <button className="danger" disabled={settingsBusy} onClick={removeProject}>
+                    <Trash2 size={15} /> {settingsBusy ? "Removing..." : "Remove Project"}
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
           {agentToRemove && (
             <div className="modal-overlay" onClick={() => !removeAgentBusy && setAgentToRemove(null)}>
