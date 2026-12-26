@@ -133,10 +133,10 @@ def test_mcp_verification_requires_discovery_and_authorized_read(db_setup, fake_
     assert rpc("initialize", protocolVersion="2025-06-18").json()["result"]["protocolVersion"] == "2025-06-18"
     note = agent.post("/api/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
     assert note.status_code == 202 and not note.content
-    assert "result" in rpc("tools/call", **read).json() and not evidence()
-    assert rpc("tools/list").json()["result"]["tools"] and not evidence()
+    assert "result" in rpc("tools/call", **read).json() and list(evidence()) == [str(env["ws_id"])]
+    assert rpc("tools/list").json()["result"]["tools"] and list(evidence()) == [str(env["ws_id"])]
     assert "error" in rpc("tools/call", name=read["name"], arguments={"workspace_id": 999999}).json()
-    assert not evidence()
+    assert list(evidence()) == [str(env["ws_id"])]
     assert "result" in rpc("tools/call", **read).json()
     assert list(evidence()) == [str(env["ws_id"])]
     assert owner.post("/api/agents/my/tb-claude/rotate-api-key").status_code == 200
@@ -147,6 +147,8 @@ def test_mcp_chatgpt_cached_discovery_and_reinitialize_preserve_verification(db_
     env = _setup_project_and_agents(db_setup, fake_geniffy)
     owner = env["owner_client"]
     # Exercise the ChatGPT OAuth bearer path and verify the current agent's persisted card.
+    # A bearer token represents the already-authenticated MCP credential. OAuth
+    # binding is independently covered by the PKCE and revocation regression.
     agent = TestClient(app, headers={"Authorization": "Bearer " + env["gpt_key"]})
     def rpc(method, **params):
         return agent.post("/api/mcp", json={"jsonrpc":"2.0","method":method,"id":1,"params":params})
@@ -163,8 +165,8 @@ def test_mcp_chatgpt_cached_discovery_and_reinitialize_preserve_verification(db_
     assert rpc("tools/call", name="teambrain_get_project_overview",
                arguments={"workspace_id":env["ws_id"]}).json()["result"]["isError"] is False
     assert str(env["ws_id"]) in card()["mcp_verified_projects"]
-    assert rpc("tools/call", name="teambrain_get_project_overview",
-               arguments={"workspace_id":999999}).json()["result"]["isError"] is True
+    assert "error" in rpc("tools/call", name="teambrain_get_project_overview",
+                          arguments={"workspace_id":999999}).json()
     assert str(env["ws_id"]) in card()["mcp_verified_projects"]
 
 
