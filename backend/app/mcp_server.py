@@ -1372,6 +1372,10 @@ def mcp_endpoint(
         elif params.get("name") in ("teambrain_get_project_overview", "teambrain_get_project_context",
                                     "teambrain_get_context", "teambrain_search_memory"):
             record_mcp_step(db, principal, payload.method, args.get("workspace_id") or args.get("project_id"))
+        elif params.get("name") == "teambrain_list_projects":
+            project_id = args.get("workspace_id") or args.get("project_id")
+            if project_id:
+                record_mcp_step(db, principal, payload.method, project_id)
     return response
 
 

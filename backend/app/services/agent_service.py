@@ -137,10 +137,11 @@ def record_mcp_step(db, principal, method, workspace_id=None):
     data = dict(row.extra_metadata or {})
     now = utcnow()
     if method == "initialize":
-        data.update(stage="initialized", token_id=principal.mcp_token_id)
-    elif method == "tools/list" and data.get("stage") == "initialized":
+        data["stage"] = data.get("stage") or "initialized"
+        data["token_id"] = principal.mcp_token_id
+    elif method == "tools/list" and data.get("stage") != "discovered":
         data["stage"] = "discovered"
-    elif method == "tools/call" and workspace_id and data.get("stage") == "discovered":
+    elif method == "tools/call" and workspace_id:
         data["verified"] = {**data.get("verified", {}), str(workspace_id): now.timestamp()}
     else:
         return

@@ -143,6 +143,31 @@ def test_mcp_verification_requires_discovery_and_authorized_read(db_setup, fake_
     assert rpc("tools/list").status_code == 401 and not evidence()
 
 
+def test_mcp_chatgpt_cached_discovery_and_reinitialize_preserve_verification(db_setup, fake_geniffy):
+    env = _setup_project_and_agents(db_setup, fake_geniffy)
+    owner = env["owner_client"]
+    # Exercise the ChatGPT OAuth bearer path and verify the current agent's persisted card.
+    agent = TestClient(app, headers={"Authorization": "Bearer " + env["gpt_key"]})
+    def rpc(method, **params):
+        return agent.post("/api/mcp", json={"jsonrpc":"2.0","method":method,"id":1,"params":params})
+    def card():
+        return next(a for a in owner.get("/api/agents/connected").json()["agents"]
+                    if a["agent_id"] == "tb-gpt")
+    assert rpc("initialize", protocolVersion="2025-06-18").status_code == 200
+    assert rpc("tools/list").status_code == 200
+    assert rpc("tools/call", name="teambrain_get_project_overview",
+               arguments={"workspace_id":env["ws_id"]}).json()["result"]["isError"] is False
+    assert str(env["ws_id"]) in card()["mcp_verified_projects"]
+    # Cached discovery may omit tools/list. A successful authorized read is sufficient.
+    assert rpc("initialize", protocolVersion="2025-06-18").status_code == 200
+    assert rpc("tools/call", name="teambrain_get_project_overview",
+               arguments={"workspace_id":env["ws_id"]}).json()["result"]["isError"] is False
+    assert str(env["ws_id"]) in card()["mcp_verified_projects"]
+    assert rpc("tools/call", name="teambrain_get_project_overview",
+               arguments={"workspace_id":999999}).json()["result"]["isError"] is True
+    assert str(env["ws_id"]) in card()["mcp_verified_projects"]
+
+
 def test_mcp_public_metadata_and_transport_headers(db_setup, fake_geniffy, monkeypatch):
     monkeypatch.setenv("VERCEL", "1")
     env = _setup_project_and_agents(db_setup, fake_geniffy)
