@@ -115,7 +115,15 @@ export function useStatus(agent, enabled) {
     refresh();
     return () => { stopped=true; clearTimeout(timer); };
   }, [agent?.agent_id, enabled]);
-  return [fresh?.agent_id === agent?.agent_id && fresh ? fresh : agent, error];
+  const refresh = async () => {
+    const data = await listConnectedAgents();
+    const found = data.agents.find(a => a.agent_id === agent?.agent_id);
+    if (!found) throw Error("This agent is no longer available. Reconnect it from Agent Activity.");
+    set(found);
+    fail("");
+    return found;
+  };
+  return [fresh?.agent_id === agent?.agent_id && fresh ? fresh : agent, error, refresh];
 }
 export function McpSetup({ agent, project, error }) {
   const platform = clients[agent.platform] ? agent.platform : "custom";
@@ -140,7 +148,7 @@ export default function ConnectWizard({ agents, user, projects, initial, close, 
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const project = projects.find(w => String(w.id) === ws);
-  const [agent, pollError] = useStatus(account?.agent, step >= 2);
+  const [agent, pollError, refreshStatus] = useStatus(account?.agent, step >= 2);
   const status = agent && connection(agent,project);
   const sdk = client === "REST / Python SDK";
   const verified = !pollError && status === "Connected and verified";
@@ -164,6 +172,29 @@ export default function ConnectWizard({ agents, user, projects, initial, close, 
       go(1);
     } catch(e) { fail(e.message); } finally { wait(false); }
   }
+  async function startWorking() {
+    if (busy) return;
+    wait(true);
+    fail("");
+    try {
+      const latest = await refreshStatus();
+      if (connection(latest, project) === "Connected and verified") {
+        go(3);
+      } else if (!latest.has_api_key || latest.api_key_revoked_at || !latest.active) {
+        fail("Authentication is missing or revoked. Reconnect the agent and authenticate again.");
+      } else if (!latest.mcp_token_count) {
+        fail("ChatGPT has not authenticated yet. Finish signing in, then click Retry.");
+      } else if (latest.mcp_stage === "initialized") {
+        fail("ChatGPT is authenticated. Run teambrain_get_project_overview for this project, then click Retry.");
+      } else {
+        fail("The project read has not been recorded yet. Run teambrain_get_project_overview for this project, then click Retry.");
+      }
+    } catch (e) {
+      fail(`Could not check the connection. ${e.message || "Check your network, then retry."}`);
+    } finally {
+      wait(false);
+    }
+  }
   return <div className="modal-overlay"><div className="modal tb-mcp tb-wizard" role="dialog" aria-modal="true" aria-label="Connect Agent">
     <div className="modal-header"><h2>Connect Agent</h2><button className="modal-close" aria-label="Close" onClick={close}><X/></button></div>
     <div className="tb-steps">{["Pick Agent","Add TeamBrain MCP","Sign In","Start Working"].map((label,i)=><span key={label} aria-current={step===i?"step":undefined} className={step>=i?"done":""}>{i+1} · {label}</span>)}</div>
@@ -182,7 +213,7 @@ export default function ConnectWizard({ agents, user, projects, initial, close, 
     {step===3 && !verified && <p>{status}</p>}
     {(error || pollError) && <p role="alert">{error || pollError}</p>}
     <div className="modal-actions">{step>0 && <button className="secondary" onClick={()=>go(step-1)}>Back</button>}
-      <button className="primary" disabled={busy || (step===2 && !sdk && !verified) || setup[client][2]} onClick={step===3 || (step===2 && sdk)?close:next}>
-        {busy?<Loader2/>:sdk && step===2?"Done":["Continue","I added it","Start Working","Done"][step]}</button></div>
+      <button className="primary" disabled={busy || setup[client][2]} onClick={step===2 && !sdk ? startWorking : step===3 || (step===2 && sdk) ? close : next}>
+        {busy?<><Loader2/> Checking connection...</>:step===2 && !sdk?(verified?"Start Working":"Retry verification"):sdk && step===2?"Done":["Continue","I added it","Start Working","Done"][step]}</button></div>
   </div></div>;
 }
